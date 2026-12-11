@@ -18,16 +18,6 @@ class AdminAccountSeeder extends Seeder
 
         DB::table('admin_accounts')->insert([
             [
-                'email' => 'cong@master.com',
-                'ho_va_ten' => 'Trần Nguyễn Minh Công',
-                'password' => Hash::make('123456'),
-                'so_dien_thoai' => '0901234567',
-                'dia_chi' => '180 Cao Lỗ, Phường 4, Quận 8, TP.HCM',
-                'ngay_sinh' => '1990-01-15',
-                'created_at' => now(),
-                'updated_at' => now(),
-            ],
-            [
                 'email' => 'tuan@master.com',
                 'ho_va_ten' => 'Nguyễn Lê Minh Tuấn',
                 'password' => Hash::make('123456'),
@@ -47,7 +37,7 @@ class AdminAccountSeeder extends Seeder
                 'created_at' => now(),
                 'updated_at' => now(),
             ],
-            
+
         ]);
     }
 }
