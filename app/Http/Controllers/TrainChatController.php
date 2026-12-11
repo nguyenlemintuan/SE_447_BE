@@ -5,26 +5,28 @@ namespace App\Http\Controllers;
 use App\Models\DuLieuChat;
 use App\Models\Products;
 use App\Models\Voucher;
+use App\Services\GeminiService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
-
 
 class TrainChatController extends Controller
 {
-    private string $embedUrl;
-    private string $apiKey;
-
-    public function __construct()
+    public function __construct(private GeminiService $gemini)
     {
-        $this->apiKey   = env('GEMINI_API_KEY'); // trùng tên biến bạn đang dùng
-        $this->embedUrl = "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:embedContent?key={$this->apiKey}";
     }
 
     /** Train tất cả dữ liệu (static + sản phẩm + voucher) */
     public function trainAll(Request $request)
     {
+        if (!$this->gemini->configured()) {
+            return response()->json([
+                'error' => 'Chưa cấu hình GEMINI_API_KEY trong file .env.',
+            ], 503);
+        }
+
+        set_time_limit(300);
+
         DB::beginTransaction();
         try {
             $p1 = $this->trainStatic($request, false);
@@ -33,7 +35,7 @@ class TrainChatController extends Controller
             DB::commit();
 
             return response()->json([
-                'message' => '✅ Train xong!',
+                'message' => 'Train dữ liệu chatbot thành công!',
                 'counts'  => [
                     'static'   => $p1['inserted'],
                     'products' => $p2['inserted'],
@@ -50,10 +52,11 @@ class TrainChatController extends Controller
     public function trainStatic(Request $request, bool $wrapResponse = true)
     {
         $items = [
-            "SHOP SE397 chuyên bán laptop, điện thoại, máy tính bảng và phụ kiện chính hãng. Cam kết hàng mới 100%.",
-            "Giờ làm việc: 08:00 - 21:00 mỗi ngày. Hotline: 0909 888 777. Email: support@shopse397.com.",
+            "LifeTech chuyên bán điện thoại, laptop, tablet, smartwatch và phụ kiện công nghệ chính hãng. Cam kết hàng mới 100%.",
+            "Giờ làm việc: 08:00 - 21:30 mỗi ngày. Hotline mua hàng: 1900 232 460. Bảo hành: 1900 232 464. Email: support@lifetech.vn.",
             "Chính sách bảo hành: đổi trả trong 7 ngày nếu lỗi phần cứng, bảo hành tối thiểu 12 tháng tùy sản phẩm.",
-            "Hỗ trợ giao hàng toàn quốc, thanh toán COD hoặc chuyển khoản.",
+            "Hỗ trợ giao hàng toàn quốc, thanh toán COD hoặc chuyển khoản ngân hàng qua mã QR.",
+            "LifeTech KHÔNG bán: quần áo, giày dép, túi xách, thực phẩm, hoặc các mặt hàng không liên quan công nghệ.",
         ];
 
         $inserted = 0;
@@ -69,6 +72,8 @@ class TrainChatController extends Controller
     /** Train từ bảng products */
     public function trainProducts(Request $request, bool $wrapResponse = true)
     {
+        set_time_limit(300);
+
         $query = Products::query()->where('status', 'active');
         if ($request->filled('ids')) {
             $ids = array_filter(array_map('intval', explode(',', $request->input('ids'))));
@@ -81,17 +86,20 @@ class TrainChatController extends Controller
         foreach ($products as $p) {
             $specsText = '';
             if (!empty($p->specs)) {
-                // specs là JSON -> gom thành văn bản ngắn gọn để tìm kiếm tốt
                 $specs = is_array($p->specs) ? $p->specs : @json_decode($p->specs, true);
                 if (is_array($specs)) {
-                    foreach ($specs as $k => $v) $specsText .= "{$k}: {$v}; ";
+                    foreach ($specs as $k => $v) {
+                        if (is_scalar($v)) {
+                            $specsText .= "{$k}: {$v}; ";
+                        }
+                    }
                 }
             }
 
             $text =
                 "Sản phẩm: {$p->title}. " .
                 "Thương hiệu: {$p->brand}. " .
-                "Giá: " . number_format((float)$p->price, 0, ',', '.') . " VND. " .
+                "Giá: " . number_format((float) $p->price, 0, ',', '.') . " VND. " .
                 "Bảo hành: {$p->warranty} tháng. " .
                 (!empty($p->description) ? "Mô tả: {$p->description}. " : "") .
                 (!empty($specsText) ? "Thông số: {$specsText}" : "");
@@ -104,7 +112,7 @@ class TrainChatController extends Controller
             : ['inserted' => $inserted, 'total' => $products->count()];
     }
 
-    /** Train từ bảng vouchers (nếu chưa có thì bạn giữ nguyên hoặc tạo bảng) */
+    /** Train từ bảng vouchers */
     public function trainVouchers(Request $request, bool $wrapResponse = true)
     {
         if (!Schema::hasTable('vouchers')) {
@@ -117,13 +125,20 @@ class TrainChatController extends Controller
         $inserted = 0;
 
         foreach ($vouchers as $v) {
+            $valueText = $v->loai_giam == 1
+                ? "{$v->so_giam_gia}% (giảm tối đa " . number_format((float) $v->so_tien_toi_da, 0, ',', '.') . " VND)"
+                : number_format((float) $v->so_giam_gia, 0, ',', '.') . " VND";
+            $minOrder = number_format((float) $v->don_hang_toi_thieu, 0, ',', '.');
+            $status = $v->tinh_trang == 1 ? 'Hoạt động' : 'Vô hiệu hóa';
+
             $text =
-                "Voucher: {$v->code}. " .
-                "Mô tả: {$v->name}. " .
-                "Giá trị: {$v->discount_value} " . ($v->type === 'percent' ? 'phần trăm' : 'VND') . ". " .
-                "Điều kiện: {$v->condition_text}. " .
-                "Hiệu lực: từ {$v->start_date} đến {$v->end_date}. " .
-                "Trạng thái: {$v->status}.";
+                "Voucher: {$v->ma_code}. " .
+                "Mô tả: {$v->ten_voucher}. " .
+                "Giá trị: {$valueText}. " .
+                "Điều kiện: Đơn hàng tối thiểu {$minOrder} VND. " .
+                "Hiệu lực: từ {$v->thoi_gian_bat_dau} đến {$v->thoi_gian_ket_thuc}. " .
+                "Trạng thái: {$status}.";
+
             $inserted += $this->upsertEmbedding($text);
         }
 
@@ -132,55 +147,38 @@ class TrainChatController extends Controller
             : ['inserted' => $inserted, 'total' => $vouchers->count()];
     }
 
-    /** Tạo hoặc bỏ qua nếu trùng nội dung (hash) */
+    /** Tạo mới hoặc cập nhật embedding nếu đang bị rỗng */
     private function upsertEmbedding(string $content): int
     {
         $hash = sha1(trim($content));
-        $exists = DuLieuChat::where('hash', $hash)->exists();
-        if ($exists) return 0;
+        $existing = DuLieuChat::where('hash', $hash)->first();
 
-        $embedding = $this->createEmbedding($content);
-        if (!$embedding) return 0;
-
-        DuLieuChat::create([
-            'content'   => $content,
-            'embedding' => json_encode($embedding),
-            'hash'      => $hash,
-        ]);
-
-        // Tạm nghỉ nhẹ để tránh rate limit (nếu cần)
-        usleep(120000); // 0.12s
-        return 1;
-    }
-
-    /** Gọi Gemini Embedding API */
-    private function createEmbedding(string $text): ?array
-    {
-        $res = Http::retry(3, 200)
-            ->timeout(10)
-            ->withHeaders([
-                'x-goog-api-key' => $this->apiKey,
-                'Content-Type' => 'application/json'
-            ])
-            ->post(
-                "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:embedContent",
-                [
-                    'content' => [
-                        'parts' => [
-                            ['text' => $text]
-                        ]
-                    ]
-                ]
-            );
-
-        if (!$res->ok()) {
-            \Log::error('Gemini Error', [
-                'status' => $res->status(),
-                'body' => $res->body()
-            ]);
-            return null;
+        if ($existing) {
+            $decoded = json_decode((string) $existing->embedding, true);
+            if (is_array($decoded) && count($decoded) > 0) {
+                return 0;
+            }
         }
 
-        return $res->json()['embedding']['values'] ?? null;
+        $embedding = $this->gemini->embed($content);
+        if (!$embedding) {
+            return 0;
+        }
+
+        if ($existing) {
+            $existing->update([
+                'content' => $content,
+                'embedding' => json_encode($embedding),
+            ]);
+        } else {
+            DuLieuChat::create([
+                'content'   => $content,
+                'embedding' => json_encode($embedding),
+                'hash'      => $hash,
+            ]);
+        }
+
+        usleep(100000); // 0.1s để tránh rate limit
+        return 1;
     }
 }

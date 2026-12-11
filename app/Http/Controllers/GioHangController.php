@@ -6,6 +6,7 @@ use App\Models\GioHang;
 use App\Models\Products;
 use App\Models\Orders;
 use App\Models\Voucher;
+use App\Services\SePayService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
@@ -83,7 +84,7 @@ class GioHangController extends Controller
     }
 
     // Checkout giỏ hàng
-    public function checkout(Request $request)
+    public function checkout(Request $request, SePayService $sePayService)
     {
         $user = Auth::guard('sanctum')->user();
         if (!$user) {
@@ -102,60 +103,82 @@ class GioHangController extends Controller
             return response()->json(['status' => false, 'message' => 'Giỏ hàng trống'], 400);
         }
 
-        // Lấy voucher nếu có
-        $discount = 0;
+        // Tính tổng tiền hàng trước giảm giá
+        $cartSubtotal = (float) $cartItems->sum(function ($item) {
+            return (float) ($item->price ?? 0) * (int) $item->quantity;
+        });
+
+        // Lấy voucher nếu có và tính tổng mức giảm cho cả giỏ hàng
+        $totalDiscount = 0.0;
         $voucher = null;
         if ($voucherId) {
             $voucher = Voucher::where('id', $voucherId)
                 ->where('tinh_trang', 1)
                 ->first();
             if ($voucher) {
-                $discount = $voucher->loai_giam
-                    ? 0 // tính sau khi tổng tiền tính xong (%)
-                    : $voucher->so_giam_gia;
+                $totalDiscount = $voucher->loai_giam
+                    ? round($cartSubtotal * ((float) $voucher->so_giam_gia / 100))
+                    : min((float) $voucher->so_giam_gia, $cartSubtotal);
             }
         }
 
-        $ordersCreated = [];
+        $totalPayable      = max((int) round($cartSubtotal - $totalDiscount), 0);
+        $remainingDiscount = (int) round($totalDiscount);
+        $ordersCreated     = [];
+        $maGiaoDich        = null;
+        $lastIndex         = $cartItems->count() - 1;
 
-        foreach ($cartItems as $item) {
-            $product = $item->product;
+        foreach ($cartItems->values() as $idx => $item) {
+            $product      = $item->product;
             $productTitle = $product->title ?? 'Sản phẩm';
             $productImage = $product->images ?? 'default.jpg';
-            $price = $item->price ?? 0;
+            $price        = (float) ($item->price ?? 0);
 
             $ma_don_hang = $this->generateOrderCode();
-
-            // Tạm tính tổng tiền từng sản phẩm
-            $tong_tien = $price * $item->quantity;
-
-            // Nếu voucher giảm % thì tính dựa trên tổng tiền
-            if ($voucher && $voucher->loai_giam) {
-                $discount = $tong_tien * ($voucher->so_giam_gia / 100);
+            if ($maGiaoDich === null) {
+                $maGiaoDich = $ma_don_hang;
             }
 
-            $tong_tien_sau_giam = max($tong_tien - $discount, 0);
+            $itemSubtotal = (int) round($price * (int) $item->quantity);
+
+            if ($remainingDiscount > 0 && $cartSubtotal > 0) {
+                $itemDiscount = ($idx === $lastIndex)
+                    ? $remainingDiscount
+                    : min($remainingDiscount, (int) round($totalDiscount * ($itemSubtotal / $cartSubtotal)));
+                $remainingDiscount -= $itemDiscount;
+            } else {
+                $itemDiscount = 0;
+            }
+
+            $tong_tien_sau_giam = max($itemSubtotal - $itemDiscount, 0);
 
             // Tạo đơn hàng
             $order = Orders::create([
                 'id_khach_hang'  => $user->id,
                 'ma_don_hang'    => $ma_don_hang,
+                'ma_giao_dich'   => $maGiaoDich,
                 'hinh_anh'       => $productImage,
                 'so_luong'       => $item->quantity,
                 'ten_nguoi_nhan' => $user->ho_va_ten ?? 'Khách hàng',
                 'so_dien_thoai'  => $user->so_dien_thoai ?? '',
                 'tien_hang'      => $price,
                 'tong_tien'      => $tong_tien_sau_giam,
-                'voucher_id'     => $voucher?->id,
+                'id_voucher'     => $voucher?->id,
                 'is_thanh_toan'  => 0,
                 'tinh_trang'     => 2, // đang giao
             ]);
-            $product->quantity = max($product->quantity - $item->quantity, 0);
-            $product->save();
+
+            if ($product) {
+                $product->quantity = max($product->quantity - $item->quantity, 0);
+                $product->save();
+            }
+
             $order = Orders::with(['customer', 'product'])->find($order->id);
 
             $ordersCreated[] = [
+                'id'              => $order->id,
                 'ma_don_hang'     => $order->ma_don_hang,
+                'ma_giao_dich'    => $order->ma_giao_dich,
                 'ten_khach_hang'  => $order->customer->ho_va_ten ?? 'Khách hàng',
                 'so_dien_thoai'   => $order->customer->so_dien_thoai ?? '',
                 'title'           => $productTitle,
@@ -177,10 +200,14 @@ class GioHangController extends Controller
             $item->delete();
         }
 
+        $sumCreated = (int) round(collect($ordersCreated)->sum('tong_tien'));
+        $paymentInfo = $sePayService->buildPaymentInfo($maGiaoDich ?? '', $sumCreated > 0 ? $sumCreated : $totalPayable);
+
         return response()->json([
             'status'  => true,
             'data'    => $ordersCreated,
-            'message' => 'Đã tạo đơn hàng thành công và đang giao.',
+            'payment' => $paymentInfo,
+            'message' => 'Đã tạo đơn hàng thành công.',
         ]);
     }
     public function updateQuantity(Request $request, $id)

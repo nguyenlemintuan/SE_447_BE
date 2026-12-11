@@ -2,32 +2,50 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\SePayService;
 use Illuminate\Http\Request;
-use App\Models\Orders;
 use Illuminate\Support\Facades\Log;
 
 class SePayWebhookController extends Controller
 {
-    // Nhận webhook từ SePay
-    public function handle(Request $request)
+    /**
+     * Nhận webhook từ SePay (nếu có cấu hình webhook), lưu lịch sử chuyển tiền và đối soát
+     */
+    public function handle(Request $request, SePayService $sePayService)
     {
         try {
             $data = $request->all();
             Log::info('SePay Webhook data: ', $data);
 
-            // Chỉ xử lý tiền vào
+            $expectedAccount = trim((string) config('sepay.account_number'));
+            $incomingAccount = trim((string) ($data['accountNumber'] ?? ''));
+
             if (($data['transferType'] ?? null) === 'in' &&
-                ($data['accountNumber'] ?? '') === '9997616666'
+                ($expectedAccount === '' || $incomingAccount === '' || $incomingAccount === $expectedAccount)
             ) {
+                $sePayService->saveWebhookTransaction($data);
 
-                $ma_don_hang = $data['code'] ?? $this->layMaDonHang($data['description'] ?? '');
+                $candidateCodes = [];
+                if (!empty($data['code'])) {
+                    $candidateCodes[] = (string) $data['code'];
+                }
 
-                if ($ma_don_hang) {
-                    Orders::where('ma_don_hang', $ma_don_hang)
-                        ->update(['is_thanh_toan' => 1]);
-                    Log::info("Đơn hàng $ma_don_hang đã thanh toán.");
-                } else {
-                    Log::warning('Không tìm thấy mã đơn hàng trong webhook.');
+                $text = implode(' ', array_filter([
+                    $data['content'] ?? '',
+                    $data['description'] ?? '',
+                ]));
+
+                $candidateCodes = array_values(array_unique(array_merge(
+                    $candidateCodes,
+                    $sePayService->extractOrderCodes($text)
+                )));
+
+                foreach ($candidateCodes as $code) {
+                    $result = $sePayService->verifyAndMarkPaid($code, false);
+                    if (!empty($result['paid'])) {
+                        Log::info("Webhook SePay xác nhận thanh toán thành công cho mã {$code}.");
+                        break;
+                    }
                 }
             }
 
@@ -38,25 +56,29 @@ class SePayWebhookController extends Controller
         }
     }
 
-    // Check trạng thái thanh toán
-    public function checkStatus(Request $request)
+    /**
+     * Quét lịch sử chuyển tiền và kiểm tra trạng thái thanh toán của đơn hàng
+     */
+    public function checkStatus(Request $request, SePayService $sePayService)
     {
-        $ma_don_hang = $request->input('code') ?? $request->input('ma_don_hang');
-        if (!$ma_don_hang) return response()->json(['status' => false, 'message' => 'Thiếu mã đơn hàng'], 400);
+        $code = $request->input('code')
+            ?? $request->input('ma_giao_dich')
+            ?? $request->input('ma_don_hang');
 
-        $donHang = Orders::where('ma_don_hang', $ma_don_hang)->first();
-        if (!$donHang) return response()->json(['status' => false, 'message' => 'Đơn hàng không tồn tại'], 404);
+        if (!$code) {
+            return response()->json([
+                'status'  => false,
+                'paid'    => false,
+                'message' => 'Thiếu mã giao dịch / mã đơn hàng',
+            ], 400);
+        }
 
-        return response()->json([
-            'status' => true,
-            'paid'   => $donHang->is_thanh_toan == 1,
-            'message' => $donHang->is_thanh_toan ? 'Đã thanh toán' : 'Chưa thanh toán'
-        ]);
-    }
+        $result = $sePayService->verifyAndMarkPaid((string) $code, $request->boolean('force'));
 
-    private function layMaDonHang($text)
-    {
-        preg_match('/DH\d+/', $text, $matches);
-        return $matches[0] ?? null;
+        if (empty($result['found_order'])) {
+            return response()->json($result, 404);
+        }
+
+        return response()->json($result);
     }
 }

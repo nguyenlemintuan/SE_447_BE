@@ -30,6 +30,7 @@ class OrdersController extends Controller
             ->select(
                 'id',
                 'ma_don_hang',
+                'ma_giao_dich',
                 'hinh_anh',
                 'so_luong',
                 'ten_nguoi_nhan',
@@ -92,7 +93,7 @@ class OrdersController extends Controller
                 $nextNumber = $num + 1;
             }
 
-            $ma_don_hang = '#DH' . str_pad($nextNumber, 2, '0', STR_PAD_LEFT);
+            $ma_don_hang = 'DH' . str_pad($nextNumber, 3, '0', STR_PAD_LEFT);
 
             // Nếu trùng thì tăng nextNumber
         } while (Orders::where('ma_don_hang', $ma_don_hang)->exists());
@@ -166,6 +167,7 @@ public function getNewOrderCode()
                     $order = Orders::create([
                         'id_khach_hang'  => $user->id,
                         'ma_don_hang'    => $ma_don_hang,
+                        'ma_giao_dich'   => $ma_don_hang,
                         'hinh_anh'       => $product->images,
                         'so_luong'       => $item['quantity'],
                         'ten_nguoi_nhan' => $user->name ?? 'Khách hàng',

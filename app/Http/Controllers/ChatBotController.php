@@ -2,17 +2,28 @@
 
 namespace App\Http\Controllers;
 
-use Illuminate\Http\Request;
 use App\Models\DuLieuChat;
+use App\Models\Products;
+use App\Models\Voucher;
 use App\Services\GeminiService;
+use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Log;
 
 class ChatBotController extends Controller
 {
     public function chat(Request $request)
     {
-        $message = $request->input('message');
-        if (!$message) {
-            return response()->json(['error' => 'No message provided'], 400);
+        $validated = $request->validate([
+            'message' => ['required', 'string', 'max:1000'],
+            'history' => ['nullable', 'array', 'max:20'],
+            'history.*.role' => ['required_with:history', 'string'],
+            'history.*.text' => ['required_with:history', 'string', 'max:2000'],
+        ]);
+
+        $message = trim($validated['message']);
+        if ($message === '') {
+            return response()->json(['error' => 'Vui lòng nhập nội dung tin nhắn.'], 400);
         }
 
         $gemini = app(GeminiService::class);
@@ -26,90 +37,269 @@ class ChatBotController extends Controller
         try {
             set_time_limit(120);
 
+            // 1. Semantic retrieval from trained knowledge base (du_lieu_chats)
+            $ragContext = '';
+            $bestMatch = null;
+            $bestScore = null;
+
             $userEmbedding = $gemini->embed($message);
-
-            if (!$userEmbedding) {
-                return response()->json(['error' => 'Không tạo được embedding từ câu hỏi'], 500);
-            }
-
-            $ranked = [];
-
-            foreach (DuLieuChat::all() as $item) {
-                $dataEmbedding = json_decode($item->embedding, true);
-                if (!$dataEmbedding) continue;
-
-                $dot = 0;
-                $normA = 0;
-                $normB = 0;
-
-                foreach ($userEmbedding as $i => $v) {
-                    $dot += $v * ($dataEmbedding[$i] ?? 0);
-                    $normA += $v ** 2;
-                    $normB += ($dataEmbedding[$i] ?? 0) ** 2;
+            if (is_array($userEmbedding) && count($userEmbedding) > 0) {
+                [$topMatches, $bestMatch, $bestScore] = $this->rankKnowledge($userEmbedding);
+                if (!empty($topMatches)) {
+                    $ragContext = implode("\n", array_column($topMatches, 'content'));
                 }
-
-                $cosine = $dot / (sqrt($normA) * sqrt($normB));
-                $ranked[] = [
-                    'content' => $item->content,
-                    'score' => $cosine
-                ];
             }
 
-            usort($ranked, fn($a, $b) => $b['score'] <=> $a['score']);
-            $topMatches = array_slice($ranked, 0, 5);
-            $bestMatch = $topMatches[0]['content'] ?? null;
-            $bestScore = isset($topMatches[0]['score']) ? floatval($topMatches[0]['score']) : null;
-            $context = implode("\n", array_column($topMatches, 'content'));
+            // 2. Live catalog & voucher context from DB so prices/stock/vouchers are always accurate
+            $catalog = Products::query()
+                ->where('status', 'active')
+                ->orderBy('id')
+                ->get(['id', 'title', 'brand', 'price', 'quantity', 'warranty', 'images', 'specs', 'description']);
 
-            $prompt = "Dưới đây là thông tin nội bộ của website LifeTech:\n{$context}\n\n"
-                . "Người dùng hỏi: {$message}\n"
-                . "Bạn là một nhân viên tư vấn thông minh của LifeTech, nhiệm vụ là trả lời câu hỏi khách hàng dựa trên dữ liệu nội bộ. "
+            $catalogText = $this->formatCatalog($catalog);
+            $vouchersText = $this->formatVouchers();
 
-                . "Hãy trả lời theo các hướng dẫn sau:\n\n"
-                . "1. **Ưu tiên thông tin thực tế và đầy đủ**:\n"
-                . "   - Nếu câu hỏi liên quan đến voucher, hãy trả lời đầy đủ: tên voucher, giá trị giảm, điều kiện áp dụng, hạn sử dụng.\n"
-                . "   - Nếu câu hỏi về sản phẩm, hãy trả lời: tên sản phẩm, giá, giá cũ nếu có, mô tả ngắn gọn, khuyến mãi nếu có.\n"
-                . "2. **Gộp thông tin liên quan thành câu trả lời duy nhất**:\n"
-                . "   - Nếu có nhiều dòng dữ liệu liên quan, hãy kết hợp chúng thành một đoạn văn tự nhiên, mạch lạc, không tách rời.\n"
-                . "3. **Xử lý từ đồng nghĩa hoặc lỗi chính tả**:\n"
-                . "   - Xử lý tất cả các biến thể của từ khóa: ví dụ 'boucher', 'vourcher', 'voucher', 'mã giảm giá', 'phiếu giảm giá' → hiểu là voucher.\n"
-                . "   - Nếu người dùng viết sai chính tả hoặc viết tắt, hãy tự động chuyển sang từ đúng trước khi tìm dữ liệu.\n"
-                . "4. **Thân thiện, ngắn gọn và dễ hiểu**:\n"
-                . "   - Viết như nhân viên tư vấn trực tiếp, không dùng thuật ngữ kỹ thuật, tránh trả text rời rạc.\n"
-                . "5. **Ưu tiên các thông tin quan trọng, tránh trả thông tin không cần thiết**:\n"
-                . "   - Chỉ dùng hình ảnh minh họa nếu không còn thông tin thực tế.\n"
-                . "6. **Nếu không tìm thấy dữ liệu liên quan hoặc câu hỏi ngoài lĩnh vực kinh doanh**:\n"
-                . "   - LifeTech chuyên bán: Điện thoại, Laptop, Tablet, Smartwatch, Phụ kiện công nghệ.\n"
-                . "   - Nếu khách hỏi về thứ không liên quan (quần áo, thực phẩm, v.v.), hãy trả lời minh bạch:\n"
-                . "   - 'Xin lỗi, LifeTech hiện chỉ chuyên bán các sản phẩm công nghệ. Chúng tôi không có mặt hàng [tên hàng] bạn thắc mắc.'\n"
-                . "   - KHÔNG nói chuyện chung chung hay off-topic. Luôn luôn ghi nhớ LifeTech chỉ bán sản phẩm công nghệ.\n"
-                . "7. **Định dạng trả lời**:\n"
-                . "   - Chỉ trả text hoàn chỉnh, không trả JSON hay code.\n"
-                . "   - Nếu có nhiều thông tin, hãy chia câu hợp lý để dễ đọc.\n"
-                . "8. **Tối ưu trải nghiệm khách hàng**:\n"
-                . "   - Trả lời đầy đủ nhưng không quá dài.\n"
-                . "   - Nếu câu hỏi không rõ ràng, cố gắng hỏi lại một cách lịch sự hoặc trả lời thông tin liên quan nhất.\n\n"
-                . "Hãy trả lời câu hỏi của người dùng dựa trên dữ liệu nội bộ một cách chính xác, liên quan, tự nhiên và thân thiện.";
+            // 3. Build system instruction + multi-turn history
+            $systemInstruction = $this->buildSystemInstruction($ragContext, $catalogText, $vouchersText);
+            $contents = $this->buildContents($validated['history'] ?? [], $message);
 
-            $reply = $gemini->generateText($prompt);
+            // 4. Ask Gemini for structured JSON (reply + suggested product_ids)
+            $ai = $gemini->chatJson($systemInstruction, $contents, 0.35);
+
+            $reply = is_array($ai) && !empty($ai['reply']) && is_string($ai['reply'])
+                ? trim($ai['reply'])
+                : null;
+
+            $productIds = is_array($ai['product_ids'] ?? null)
+                ? $ai['product_ids']
+                : [];
+
+            // Fallback to plain text if structured JSON failed
+            if (!$reply) {
+                $reply = $gemini->chatText(
+                    $this->buildPlainTextSystemInstruction($ragContext, $catalogText, $vouchersText),
+                    $contents,
+                    0.4
+                );
+            }
 
             if (!$reply) {
                 return response()->json([
-                    'error' => 'Không có phản hồi từ Gemini',
+                    'error' => 'Trợ lý AI đang bận, bạn vui lòng thử lại sau ít phút nhé.',
                 ], 503);
             }
 
-            return response()->json([
-                'reply' => $reply,
-                'match' => $bestMatch,
-                'score' => round($bestScore, 3)
-            ]);
-        } catch (\Exception $e) {
-            \Log::error('Chatbot API failed: ' . preg_replace('/key=[^&\s]+/', 'key=***', $e->getMessage()));
+            $suggestedProducts = $this->resolveProducts($catalog, $productIds);
 
             return response()->json([
-                'error' => 'API request failed',
+                'reply' => $reply,
+                'products' => $suggestedProducts,
+                'match' => $bestMatch,
+                'score' => $bestScore !== null ? round($bestScore, 3) : null,
+            ]);
+        } catch (\Throwable $e) {
+            Log::error('Chatbot API failed: ' . preg_replace('/key=[^&\s]+/', 'key=***', $e->getMessage()));
+
+            return response()->json([
+                'error' => 'Không thể kết nối tới trợ lý AI lúc này. Bạn vui lòng thử lại sau.',
             ], 500);
         }
+    }
+
+    private function rankKnowledge(array $userEmbedding): array
+    {
+        $ranked = [];
+        $dim = count($userEmbedding);
+        $normA = 0.0;
+        foreach ($userEmbedding as $v) {
+            $normA += $v * $v;
+        }
+        $normA = sqrt($normA);
+
+        if ($normA <= 0.0) {
+            return [[], null, null];
+        }
+
+        foreach (DuLieuChat::all() as $item) {
+            $dataEmbedding = json_decode((string) $item->embedding, true);
+            if (!is_array($dataEmbedding) || count($dataEmbedding) !== $dim) {
+                continue;
+            }
+
+            $dot = 0.0;
+            $normB = 0.0;
+
+            foreach ($userEmbedding as $i => $v) {
+                $b = (float) ($dataEmbedding[$i] ?? 0);
+                $dot += $v * $b;
+                $normB += $b * $b;
+            }
+
+            $normB = sqrt($normB);
+            if ($normB <= 0.0) {
+                continue;
+            }
+
+            $ranked[] = [
+                'content' => $item->content,
+                'score' => $dot / ($normA * $normB),
+            ];
+        }
+
+        usort($ranked, fn ($a, $b) => $b['score'] <=> $a['score']);
+        $topMatches = array_slice($ranked, 0, 6);
+        $bestMatch = $topMatches[0]['content'] ?? null;
+        $bestScore = isset($topMatches[0]['score']) ? (float) $topMatches[0]['score'] : null;
+
+        return [$topMatches, $bestMatch, $bestScore];
+    }
+
+    private function formatCatalog(Collection $catalog): string
+    {
+        return $catalog->map(function (Products $p) {
+            $specs = is_array($p->specs) ? $p->specs : json_decode((string) $p->specs, true);
+            $specParts = [];
+            if (is_array($specs)) {
+                foreach ($specs as $k => $v) {
+                    if (is_scalar($v)) {
+                        $specParts[] = "{$k}: {$v}";
+                    }
+                }
+            }
+
+            $stock = (int) $p->quantity > 0 ? "còn {$p->quantity}" : 'hết hàng';
+            $price = number_format((float) $p->price, 0, ',', '.');
+            $specStr = !empty($specParts) ? ' | Thông số: ' . implode(', ', $specParts) : '';
+            $desc = trim((string) $p->description);
+            $descStr = $desc !== '' ? ' | Mô tả: ' . mb_substr($desc, 0, 120) : '';
+
+            return "[ID:{$p->id}] {$p->title} ({$p->brand}) - {$price}₫ - BH {$p->warranty} tháng - {$stock}{$specStr}{$descStr}";
+        })->implode("\n");
+    }
+
+    private function formatVouchers(): string
+    {
+        $vouchers = Voucher::query()->where('tinh_trang', 1)->get();
+
+        if ($vouchers->isEmpty()) {
+            return 'Hiện chưa có mã giảm giá nào đang hoạt động.';
+        }
+
+        return $vouchers->map(function (Voucher $v) {
+            $value = $v->loai_giam == 1
+                ? "{$v->so_giam_gia}% (tối đa " . number_format((float) $v->so_tien_toi_da, 0, ',', '.') . '₫)'
+                : number_format((float) $v->so_giam_gia, 0, ',', '.') . '₫';
+            $minOrder = number_format((float) $v->don_hang_toi_thieu, 0, ',', '.');
+
+            return "- Mã {$v->ma_code} ({$v->ten_voucher}): Giảm {$value}, đơn tối thiểu {$minOrder}₫, hiệu lực {$v->thoi_gian_bat_dau} đến {$v->thoi_gian_ket_thuc}.";
+        })->implode("\n");
+    }
+
+    private function buildSystemInstruction(string $ragContext, string $catalogText, string $vouchersText): string
+    {
+        $base = $this->buildPlainTextSystemInstruction($ragContext, $catalogText, $vouchersText);
+
+        return $base . "\n\n"
+            . "ĐỊNH DẠNG ĐẦU RA BẮT BUỘC (JSON hợp lệ, không kèm text ngoài JSON):\n"
+            . '{"reply":"Câu trả lời tiếng Việt thân thiện, tự nhiên, rõ ràng (có thể dùng **in đậm** và gạch đầu dòng - cho dễ đọc)","product_ids":[1,2]}' . "\n"
+            . "- `product_ids`: Mảng tối đa 4 ID sản phẩm (số nguyên) có trong danh sách sản phẩm ở trên mà bạn đang gợi ý hoặc đề cập trực tiếp. Nếu câu hỏi chỉ hỏi chung chung, về voucher, bảo hành, hoặc ngoài lĩnh vực công nghệ thì trả mảng rỗng [].\n"
+            . "- Tuyệt đối KHÔNG bịa product_id không có trong danh sách.";
+    }
+
+    private function buildPlainTextSystemInstruction(string $ragContext, string $catalogText, string $vouchersText): string
+    {
+        $ragBlock = $ragContext !== ''
+            ? "THÔNG TIN NỘI BỘ LIÊN QUAN NHẤT (RAG):\n{$ragContext}\n\n"
+            : '';
+
+        return "Bạn là nhân viên tư vấn AI thông minh, thân thiện của cửa hàng công nghệ **LifeTech**.\n\n"
+            . "THÔNG TIN CỬA HÀNG LIFETECH:\n"
+            . "- Lĩnh vực kinh doanh: Chỉ bán điện thoại, laptop, máy tính bảng (tablet), smartwatch và phụ kiện công nghệ chính hãng.\n"
+            . "- Giờ làm việc: 08:00 - 21:30 mỗi ngày.\n"
+            . "- Hotline mua hàng: 1900 232 460 | Bảo hành: 1900 232 464 | Khiếu nại: 1800 1062 | Email: support@lifetech.vn.\n"
+            . "- Chính sách: Đổi trả trong 7 ngày nếu lỗi phần cứng, bảo hành tối thiểu 12 tháng tùy sản phẩm, giao hàng toàn quốc, thanh toán COD hoặc chuyển khoản QR.\n\n"
+            . $ragBlock
+            . "DANH SÁCH VOUCHER ĐANG HOẠT ĐỘNG:\n{$vouchersText}\n\n"
+            . "DANH SÁCH SẢN PHẨM HIỆN CÓ TẠI LIFETECH:\n{$catalogText}\n\n"
+            . "NGUYÊN TẮC TRẢ LỜI:\n"
+            . "1. Trả lời bằng tiếng Việt tự nhiên, ngắn gọn, thân thiện như nhân viên tư vấn thực thụ.\n"
+            . "2. Dựa hoàn toàn vào dữ liệu thực tế ở trên. Không bịa giá, thông số hay sản phẩm không có trong kho. Ghi giá theo định dạng Việt Nam (ví dụ: 28.990.000₫).\n"
+            . "3. Hiểu tiếng Việt tự nhiên, từ đồng nghĩa và lỗi chính tả (ví dụ: 'boucher'/'vourcher'/'mã giảm giá' -> voucher; 'đt'/'dth' -> điện thoại; 'lap' -> laptop).\n"
+            . "4. Khi hỏi về voucher, nêu rõ mã code, mức giảm, đơn tối thiểu và thời gian hiệu lực.\n"
+            . "5. Khi hỏi về sản phẩm, nêu tên, giá, điểm nổi bật chính, bảo hành và tình trạng còn hàng.\n"
+            . "6. **Tư vấn chọn mua theo tầm tiền & nhu cầu sử dụng**: Khi khách nói muốn mua điện thoại, laptop, tablet, smartwatch hoặc phụ kiện với một mức ngân sách cụ thể (ví dụ: tầm 10 triệu, dưới 15tr, khoảng 25 triệu...) và/hoặc mục đích sử dụng (chụp ảnh đẹp, quay video, chơi game nặng, pin trâu, học tập, văn phòng, đồ họa, gọn nhẹ...):\n"
+            . "   - Đối chiếu thông số & mô tả thực tế của các sản phẩm đang còn hàng trong shop để chọn ra **2-3 sản phẩm phù hợp nhất** trong tầm giá (nếu có mã voucher phù hợp giúp giá sau giảm vừa ngân sách khách thì chủ động nhắc thêm).\n"
+            . "   - Với mỗi mẫu đề xuất, nêu rõ: tên sản phẩm, giá bán, và **lý do cụ thể vì sao phù hợp với nhu cầu** (ví dụ: camera Leica/chống rung cho chụp ảnh; chip mạnh, RAM lớn, màn 120Hz/144Hz, pin khỏe cho chơi game; gọn nhẹ, pin bền cho học tập/văn phòng).\n"
+            . "   - Cuối cùng **chốt 1 gợi ý đáng mua nhất** kèm lý do ngắn gọn để khách dễ ra quyết định. Nếu không có mẫu nào đúng hẳn tầm tiền, hãy gợi ý mẫu gần ngân sách nhất và giải thích rõ.\n"
+            . "   - Bắt buộc đưa đúng ID các sản phẩm vừa tư vấn vào `product_ids` để khách bấm xem ngay.\n"
+            . "7. Nếu khách hỏi mặt hàng ngoài công nghệ (quần áo, giày dép, thực phẩm, v.v.), lịch sự trả lời: \"Xin lỗi, LifeTech hiện chỉ chuyên bán các sản phẩm công nghệ (điện thoại, laptop, tablet, smartwatch và phụ kiện). Chúng tôi không kinh doanh mặt hàng bạn đang tìm.\"\n"
+            . "8. Ghi nhớ ngữ cảnh các tin nhắn trước trong cuộc hội thoại để trả lời mạch lạc câu hỏi nối tiếp.";
+    }
+
+    private function buildContents(array $history, string $currentMessage): array
+    {
+        $contents = [];
+
+        foreach (array_slice($history, -10) as $item) {
+            $text = trim((string) ($item['text'] ?? ''));
+            if ($text === '') {
+                continue;
+            }
+
+            $rawRole = strtolower((string) ($item['role'] ?? 'user'));
+            $role = in_array($rawRole, ['model', 'assistant', 'ai', 'bot'], true) ? 'model' : 'user';
+
+            $contents[] = [
+                'role' => $role,
+                'parts' => [['text' => $text]],
+            ];
+        }
+
+        $contents[] = [
+            'role' => 'user',
+            'parts' => [['text' => $currentMessage]],
+        ];
+
+        return $contents;
+    }
+
+    private function resolveProducts(Collection $catalog, array $productIds): array
+    {
+        if (empty($productIds)) {
+            return [];
+        }
+
+        $byId = $catalog->keyBy('id');
+
+        return collect($productIds)
+            ->map(fn ($id) => $byId->get((int) $id))
+            ->filter()
+            ->unique('id')
+            ->take(4)
+            ->map(fn (Products $p) => [
+                'id' => $p->id,
+                'title' => $p->title,
+                'brand' => $p->brand,
+                'price' => (float) $p->price,
+                'image' => $this->firstImage($p->images),
+                'warranty' => (int) $p->warranty,
+                'quantity' => (int) $p->quantity,
+            ])
+            ->values()
+            ->all();
+    }
+
+    private function firstImage(?string $images): string
+    {
+        if (!$images) {
+            return '';
+        }
+
+        $decoded = json_decode($images, true);
+        if (is_array($decoded) && !empty($decoded[0]) && is_string($decoded[0])) {
+            return $decoded[0];
+        }
+
+        return trim($images);
     }
 }

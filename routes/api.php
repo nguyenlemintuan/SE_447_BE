@@ -94,6 +94,9 @@ Route::post('/customer/gio-hang/update-quantity/{id}', [GioHangController::class
 //Thanh Toán
 Route::post('/sepay/webhook', [SePayWebhookController::class, 'handle']);
 Route::post('/sepay/webhook/check-status', [SePayWebhookController::class, 'checkStatus']);
+Route::post('/thanh-toan/check', [ThanhToanController::class, 'pay']);
+Route::get('/thanh-toan/qr-info', [ThanhToanController::class, 'getQrInfo']);
+Route::get('/thanh-toan/lich-su', [ThanhToanController::class, 'lichSuChuyenTien']);
 
 
 //Chatbot

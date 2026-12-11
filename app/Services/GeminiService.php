@@ -18,8 +18,12 @@ class GeminiService
         $this->chatModel = (string) config('services.gemini.chat_model', 'gemini-3.6-flash');
         $this->embeddingModel = (string) config('services.gemini.embedding_model', 'gemini-embedding-001');
 
-        $fallback = (string) config('services.gemini.fallback_chat_model', '');
-        $this->chatModels = array_values(array_unique(array_filter([$this->chatModel, $fallback])));
+        $fallback = (string) config('services.gemini.fallback_chat_model', 'gemini-3.5-flash');
+        $this->chatModels = array_values(array_unique(array_filter([
+            $this->chatModel,
+            $fallback,
+            'gemini-flash-latest',
+        ])));
     }
 
     public function configured(): bool
@@ -29,28 +33,34 @@ class GeminiService
 
     public function generateText(string $prompt): ?string
     {
-        $data = $this->generate($prompt, null);
+        $data = $this->generateContents([
+            ['role' => 'user', 'parts' => [['text' => $prompt]]],
+        ], null, null, 0.4);
 
-        return $data['candidates'][0]['content']['parts'][0]['text'] ?? null;
+        return $this->extractText($data);
     }
 
     public function generateJson(string $prompt): ?array
     {
-        $data = $this->generate($prompt, 'application/json');
-        $text = $data['candidates'][0]['content']['parts'][0]['text'] ?? null;
+        $data = $this->generateContents([
+            ['role' => 'user', 'parts' => [['text' => $prompt]]],
+        ], null, 'application/json', 0.4);
 
-        if (!$text) {
-            return null;
-        }
+        return $this->decodeJson($this->extractText($data));
+    }
 
-        $json = json_decode($text, true);
+    public function chatText(string $systemInstruction, array $contents, float $temperature = 0.4): ?string
+    {
+        $data = $this->generateContents($contents, $systemInstruction, null, $temperature);
 
-        if (!is_array($json)) {
-            $clean = preg_replace('/^```(?:json)?\s*|\s*```$/m', '', trim($text));
-            $json = json_decode((string) $clean, true);
-        }
+        return $this->extractText($data);
+    }
 
-        return is_array($json) ? $json : null;
+    public function chatJson(string $systemInstruction, array $contents, float $temperature = 0.4): ?array
+    {
+        $data = $this->generateContents($contents, $systemInstruction, 'application/json', $temperature);
+
+        return $this->decodeJson($this->extractText($data));
     }
 
     public function embed(string $text): ?array
@@ -66,6 +76,16 @@ class GeminiService
                 ],
             ]);
 
+            if (!$response->successful()) {
+                Log::warning('Gemini embedContent failed', [
+                    'model' => $this->embeddingModel,
+                    'status' => $response->status(),
+                    'body' => substr((string) $response->body(), 0, 300),
+                ]);
+
+                return null;
+            }
+
             return $response->json()['embedding']['values'] ?? null;
         } catch (\Throwable $e) {
             $this->logFailure('embedContent', $e);
@@ -74,18 +94,26 @@ class GeminiService
         }
     }
 
-    private function generate(string $prompt, ?string $responseMimeType): ?array
-    {
+    private function generateContents(
+        array $contents,
+        ?string $systemInstruction,
+        ?string $responseMimeType,
+        float $temperature
+    ): ?array {
         if (!$this->configured()) {
             return null;
         }
 
         $payload = [
-            'contents' => [
-                ['role' => 'user', 'parts' => [['text' => $prompt]]],
-            ],
-            'generationConfig' => ['temperature' => 0.4],
+            'contents' => $contents,
+            'generationConfig' => ['temperature' => $temperature],
         ];
+
+        if ($systemInstruction !== null && trim($systemInstruction) !== '') {
+            $payload['systemInstruction'] = [
+                'parts' => [['text' => $systemInstruction]],
+            ];
+        }
 
         if ($responseMimeType) {
             $payload['generationConfig']['responseMimeType'] = $responseMimeType;
@@ -105,7 +133,7 @@ class GeminiService
                     'body' => substr((string) $response->body(), 0, 300),
                 ]);
 
-                if (!in_array($response->status(), [429, 500, 502, 503, 504], true)) {
+                if (!in_array($response->status(), [404, 429, 500, 502, 503, 504], true)) {
                     break;
                 }
             }
@@ -116,6 +144,42 @@ class GeminiService
 
             return null;
         }
+    }
+
+    private function extractText(?array $data): ?string
+    {
+        $parts = $data['candidates'][0]['content']['parts'] ?? [];
+
+        if (!is_array($parts)) {
+            return null;
+        }
+
+        $chunks = [];
+        foreach ($parts as $part) {
+            if (isset($part['text']) && is_string($part['text'])) {
+                $chunks[] = $part['text'];
+            }
+        }
+
+        $text = trim(implode("\n", $chunks));
+
+        return $text !== '' ? $text : null;
+    }
+
+    private function decodeJson(?string $text): ?array
+    {
+        if (!$text) {
+            return null;
+        }
+
+        $json = json_decode($text, true);
+
+        if (!is_array($json)) {
+            $clean = preg_replace('/^```(?:json)?\s*|\s*```$/m', '', trim($text));
+            $json = json_decode((string) $clean, true);
+        }
+
+        return is_array($json) ? $json : null;
     }
 
     private function url(string $model, string $method): string

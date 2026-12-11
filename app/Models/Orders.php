@@ -15,6 +15,7 @@ class Orders extends Model
     // Các cột cho phép fill
     protected $fillable = [
         'ma_don_hang',
+        'ma_giao_dich',
         'hinh_anh',
         'so_luong',
         'id_khach_hang',

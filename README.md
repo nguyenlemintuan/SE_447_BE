@@ -7,6 +7,25 @@
 <a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
 </p>
 
+## Chạy local
+
+Khởi tạo cấu hình và dependencies một lần:
+
+```powershell
+copy .env.example .env
+composer install
+php artisan key:generate
+```
+
+Sau đó chạy API:
+
+```powershell
+php artisan serve --host=127.0.0.1 --port=8000
+```
+
+Frontend được chạy riêng tại `http://127.0.0.1:5173` theo hướng dẫn trong
+README của thư mục `SE_447_FE`.
+
 ## About Laravel
 
 Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
