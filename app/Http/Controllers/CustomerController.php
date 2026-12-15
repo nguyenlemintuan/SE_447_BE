@@ -52,7 +52,8 @@ class CustomerController extends Controller
     {
         $check = Auth::guard('sanctum')->user();
         if ($check) {
-            $data = Voucher::all();
+            // Chỉ voucher admin đang bật và còn hạn (khớp điều kiện lúc checkout)
+            $data = Voucher::dangHieuLuc()->get();
             return response()->json([
                 'data'      => $data
             ]);

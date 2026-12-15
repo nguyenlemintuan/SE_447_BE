@@ -3,12 +3,14 @@
 namespace App\Http\Controllers;
 
 use App\Models\GioHang;
+use App\Models\OrderItem;
 use App\Models\Products;
 use App\Models\Orders;
 use App\Models\Voucher;
 use App\Services\SePayService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 
 class GioHangController extends Controller
 {
@@ -51,6 +53,14 @@ class GioHangController extends Controller
     {
         $user = Auth::guard('sanctum')->user();
         $cartItems = GioHang::with('product')->where('user_id', $user->id)->get();
+
+        // Đồng bộ giá trong giỏ với giá hiện tại admin đặt cho sản phẩm
+        foreach ($cartItems as $item) {
+            if ($item->product && (float) $item->price !== (float) $item->product->price) {
+                $item->price = $item->product->price;
+                $item->save();
+            }
+        }
 
         return response()->json(['status' => true, 'data' => $cartItems]);
     }
@@ -103,23 +113,45 @@ class GioHangController extends Controller
             return response()->json(['status' => false, 'message' => 'Giỏ hàng trống'], 400);
         }
 
+        return DB::transaction(function () use ($user, $voucherId, $sePayService) {
+        // Khoá các dòng sản phẩm để tồn kho không bị trừ chồng khi nhiều người đặt cùng lúc
+        $cartItems = GioHang::where('user_id', $user->id)->get();
+        $products = Products::whereIn('id', $cartItems->pluck('product_id'))->lockForUpdate()->get()->keyBy('id');
+
+        // Kiểm tra sản phẩm còn bán và đủ hàng theo dữ liệu admin đang quản lý
+        foreach ($cartItems as $item) {
+            $product = $products->get($item->product_id);
+            if (!$product || $product->status === 'inactive') {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Sản phẩm "' . ($product->title ?? '#' . $item->product_id) . '" đã ngừng bán, vui lòng xoá khỏi giỏ hàng.',
+                ], 422);
+            }
+            if ((int) $product->quantity < (int) $item->quantity) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Sản phẩm "' . $product->title . '" chỉ còn ' . (int) $product->quantity . ' chiếc.',
+                ], 422);
+            }
+            // Luôn tính theo giá hiện tại do admin đặt, không dùng giá lưu lúc thêm vào giỏ
+            $item->price = (float) $product->price;
+            $item->setRelation('product', $product);
+        }
+
         // Tính tổng tiền hàng trước giảm giá
         $cartSubtotal = (float) $cartItems->sum(function ($item) {
             return (float) ($item->price ?? 0) * (int) $item->quantity;
         });
 
-        // Lấy voucher nếu có và tính tổng mức giảm cho cả giỏ hàng
+        // Lấy voucher nếu có: cùng điều kiện với danh sách voucher khách nhìn thấy
         $totalDiscount = 0.0;
         $voucher = null;
         if ($voucherId) {
-            $voucher = Voucher::where('id', $voucherId)
-                ->where('tinh_trang', 1)
-                ->first();
-            if ($voucher) {
-                $totalDiscount = $voucher->loai_giam
-                    ? round($cartSubtotal * ((float) $voucher->so_giam_gia / 100))
-                    : min((float) $voucher->so_giam_gia, $cartSubtotal);
+            $voucher = Voucher::dangHieuLuc()->find($voucherId);
+            if (!$voucher) {
+                return response()->json(['status' => false, 'message' => 'Voucher đã hết hạn hoặc không còn áp dụng.'], 422);
             }
+            $totalDiscount = $voucher->tinhGiam($cartSubtotal);
         }
 
         $totalPayable      = max((int) round($cartSubtotal - $totalDiscount), 0);
@@ -165,13 +197,20 @@ class GioHangController extends Controller
                 'tong_tien'      => $tong_tien_sau_giam,
                 'id_voucher'     => $voucher?->id,
                 'is_thanh_toan'  => 0,
-                'tinh_trang'     => 2, // đang giao
+                'tinh_trang'     => Orders::CHO_XU_LY, // chờ: chưa thanh toán thì chưa giao
             ]);
 
-            if ($product) {
-                $product->quantity = max($product->quantity - $item->quantity, 0);
-                $product->save();
-            }
+            // Ghi dòng sản phẩm của đơn: admin dùng bảng này để tính "đã bán" và hoàn kho khi huỷ
+            OrderItem::create([
+                'order_id'   => $order->id,
+                'product_id' => $product->id,
+                'quantity'   => (int) $item->quantity,
+                'price'      => $price,
+                'subtotal'   => $itemSubtotal,
+            ]);
+
+            $product->quantity = max((int) $product->quantity - (int) $item->quantity, 0);
+            $product->save();
 
             $order = Orders::with(['customer', 'product'])->find($order->id);
 
@@ -194,6 +233,7 @@ class GioHangController extends Controller
                     0 => 'Đã hủy',
                     1 => 'Đã giao',
                     2 => 'Đang giao',
+                    3 => (int) $order->is_thanh_toan === 1 ? 'Chờ giao hàng' : 'Chờ thanh toán',
                     default => 'Không rõ',
                 },
             ];
@@ -209,6 +249,7 @@ class GioHangController extends Controller
             'payment' => $paymentInfo,
             'message' => 'Đã tạo đơn hàng thành công.',
         ]);
+        });
     }
     public function updateQuantity(Request $request, $id)
     {

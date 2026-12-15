@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Products;
 use App\Services\GeminiService;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
@@ -29,18 +30,37 @@ class AiController extends Controller
 
         $query = trim($validated['query']);
         $catalog = $this->catalog();
+        $byId = $catalog->keyBy('id');
 
-        $catalogJson = $catalog->map(fn (Products $p) => [
-            'id' => $p->id,
-            'ten' => $p->title,
-            'thuong_hieu' => $p->brand,
-            'gia' => (int) $p->price,
-            'mo_ta' => mb_substr((string) $p->description, 0, 160),
-            'thong_so' => $this->specs($p),
-        ])->toJson(JSON_UNESCAPED_UNICODE);
+        // Cache theo câu tìm kiếm + "dấu vân tay" danh mục: tìm lại cùng câu thì trả ngay,
+        // admin sửa sản phẩm (updated_at/số lượng đổi) thì cache tự hết hiệu lực.
+        $fingerprint = $catalog->count() . '|' . $catalog->max('updated_at') . '|' . $catalog->sum('quantity');
+        $cacheKey = 'ai_search:' . md5($this->normalize($query) . '|' . $fingerprint);
+
+        if ($cached = Cache::get($cacheKey)) {
+            return response()->json([
+                'status' => true,
+                'summary' => $cached['summary'],
+                'filters' => $cached['filters'],
+                'data' => collect($cached['ids'])->map(fn ($id) => $byId->get($id))->filter()
+                    ->map(fn (Products $p) => $this->serialize($p))->values(),
+                'cached' => true,
+            ]);
+        }
+
+        // Danh mục rút gọn mỗi sản phẩm một dòng (bỏ mô tả dài, giữ thông số chính) để prompt ngắn, AI trả lời nhanh
+        $catalogText = $catalog->map(function (Products $p) {
+            $specs = collect($this->specs($p))
+                ->only(['chip', 'ram', 'storage', 'man_hinh', 'camera', 'pin', 'trong_luong'])
+                ->filter(fn ($v) => is_scalar($v) && $v !== '')
+                ->map(fn ($v) => mb_substr((string) $v, 0, 45))
+                ->implode('; ');
+
+            return "{$p->id}|{$p->title}|{$p->brand}|" . (int) $p->price . "|{$specs}";
+        })->implode("\n");
 
         $prompt = "Bạn là công cụ tìm kiếm sản phẩm công nghệ của LifeTech.\n"
-            . "Danh sách sản phẩm đang bán (JSON):\n{$catalogJson}\n\n"
+            . "Danh sách sản phẩm đang bán, mỗi dòng: id|tên|thương hiệu|giá VND|thông số chính:\n{$catalogText}\n\n"
             . "Câu tìm kiếm của khách hàng: \"{$query}\"\n\n"
             . "Hãy hiểu tiếng Việt tự nhiên, từ đồng nghĩa, lỗi chính tả, viết tắt và các tiêu chí như ngân sách, thương hiệu, nhu cầu sử dụng. "
             . "Chỉ được chọn các id có trong danh sách. Nếu không có sản phẩm nào phù hợp, trả product_ids là mảng rỗng.\n"
@@ -52,7 +72,6 @@ class AiController extends Controller
             . "- filters.brand: chuỗi hoặc null; min_price/max_price: số VND hoặc null; category: \"điện thoại\", \"laptop\", \"máy tính bảng\", \"phụ kiện\" hoặc null.";
 
         $ai = $this->gemini->generateJson($prompt);
-        $byId = $catalog->keyBy('id');
 
         $results = collect($ai['product_ids'] ?? [])
             ->map(fn ($id) => $byId->get((int) $id))
@@ -66,6 +85,15 @@ class AiController extends Controller
         }
 
         $summary = $ai['summary'] ?? null;
+
+        // Chỉ cache kết quả AI thật (không cache kết quả dự phòng theo từ khoá khi AI lỗi)
+        if ($summary && $results->isNotEmpty()) {
+            Cache::put($cacheKey, [
+                'summary' => $summary,
+                'filters' => $this->normalizeFilters($ai['filters'] ?? []),
+                'ids' => $results->pluck('id')->all(),
+            ], now()->addMinutes(30));
+        }
 
         if (!$summary) {
             $summary = $results->isNotEmpty()

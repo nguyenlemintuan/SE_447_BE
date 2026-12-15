@@ -13,6 +13,18 @@ class SePayWebhookController extends Controller
      */
     public function handle(Request $request, SePayService $sePayService)
     {
+        // Chỉ nhận webhook có header "Authorization: Apikey <SEPAY_WEBHOOK_TOKEN>" (cấu hình ở SePay > WebHooks > Bảo mật).
+        // Không có bước này thì ai biết mã đơn cũng có thể gửi webhook giả để đánh dấu đơn đã thanh toán.
+        $expectedKey = trim((string) config('sepay.webhook_token'));
+        if ($expectedKey !== '') {
+            $header = trim((string) $request->header('Authorization', ''));
+            $givenKey = preg_match('/^Apikey\s+(.+)$/i', $header, $m) ? trim($m[1]) : '';
+            if ($givenKey === '' || !hash_equals($expectedKey, $givenKey)) {
+                Log::warning('SePay webhook bị từ chối: sai hoặc thiếu API key.', ['ip' => $request->ip()]);
+                return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
+            }
+        }
+
         try {
             $data = $request->all();
             Log::info('SePay Webhook data: ', $data);
@@ -49,10 +61,10 @@ class SePayWebhookController extends Controller
                 }
             }
 
-            return response()->json(['status' => 'success']);
+            return response()->json(['success' => true, 'status' => 'success']);
         } catch (\Throwable $th) {
             Log::error('Lỗi webhook SePay: ' . $th->getMessage());
-            return response()->json(['status' => 'error'], 500);
+            return response()->json(['success' => false, 'status' => 'error'], 500);
         }
     }
 

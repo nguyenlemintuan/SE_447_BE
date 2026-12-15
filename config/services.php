@@ -42,4 +42,16 @@ return [
         'embedding_model' => env('GEMINI_EMBEDDING_MODEL', 'gemini-embedding-001'),
     ],
 
+    // Nhà cung cấp AI chuẩn OpenAI (/v1/chat/completions). Khi AI_PROVIDER=openai,
+    // GeminiService gọi endpoint này thay vì Google Gemini.
+    'ai' => [
+        'provider' => env('AI_PROVIDER', 'gemini'),
+        'base_url' => env('AI_BASE_URL'),
+        'key' => env('AI_API_KEY'),
+        'chat_model' => env('AI_CHAT_MODEL'),
+        'embedding_model' => env('AI_EMBEDDING_MODEL'),
+        // Mức suy luận của model (low/medium/high). "low" nhanh gấp ~2 lần với glm-5.3-flash.
+        'reasoning_effort' => env('AI_REASONING_EFFORT', 'low'),
+    ],
+
 ];

@@ -12,8 +12,26 @@ class GeminiService
     private string $embeddingModel;
     private array $chatModels;
 
+    // Chế độ OpenAI-compatible (AI_PROVIDER=openai)
+    private bool $openai;
+    private string $baseUrl = '';
+    private string $openaiEmbeddingModel = '';
+
     public function __construct()
     {
+        $this->openai = strtolower((string) config('services.ai.provider')) === 'openai';
+
+        if ($this->openai) {
+            $this->key = (string) config('services.ai.key');
+            $this->baseUrl = rtrim((string) config('services.ai.base_url'), '/');
+            $this->chatModel = (string) config('services.ai.chat_model');
+            $this->embeddingModel = '';
+            $this->openaiEmbeddingModel = (string) config('services.ai.embedding_model');
+            $this->chatModels = [$this->chatModel];
+
+            return;
+        }
+
         $this->key = (string) config('services.gemini.key');
         $this->chatModel = (string) config('services.gemini.chat_model', 'gemini-3.6-flash');
         $this->embeddingModel = (string) config('services.gemini.embedding_model', 'gemini-embedding-001');
@@ -28,6 +46,10 @@ class GeminiService
 
     public function configured(): bool
     {
+        if ($this->openai) {
+            return trim($this->key) !== '' && $this->baseUrl !== '' && trim($this->chatModel) !== '';
+        }
+
         return trim($this->key) !== '';
     }
 
@@ -69,6 +91,10 @@ class GeminiService
             return null;
         }
 
+        if ($this->openai) {
+            return $this->openaiEmbed($text);
+        }
+
         try {
             $response = Http::timeout(20)->post($this->url($this->embeddingModel, 'embedContent'), [
                 'content' => [
@@ -102,6 +128,10 @@ class GeminiService
     ): ?array {
         if (!$this->configured()) {
             return null;
+        }
+
+        if ($this->openai) {
+            return $this->openaiGenerate($contents, $systemInstruction, $responseMimeType, $temperature);
         }
 
         $payload = [
@@ -141,6 +171,124 @@ class GeminiService
             return null;
         } catch (\Throwable $e) {
             $this->logFailure('generateContent', $e);
+
+            return null;
+        }
+    }
+
+    /**
+     * Gọi /chat/completions chuẩn OpenAI. Nhận contents định dạng Gemini
+     * (role user/model + parts) và trả về cấu trúc giống Gemini để extractText dùng chung.
+     */
+    private function openaiGenerate(
+        array $contents,
+        ?string $systemInstruction,
+        ?string $responseMimeType,
+        float $temperature
+    ): ?array {
+        $messages = [];
+
+        $system = trim((string) $systemInstruction);
+        if ($responseMimeType === 'application/json') {
+            $system .= ($system !== '' ? "\n\n" : '')
+                . 'Chỉ trả về một đối tượng JSON hợp lệ, không kèm markdown hay giải thích.';
+        }
+        if ($system !== '') {
+            $messages[] = ['role' => 'system', 'content' => $system];
+        }
+
+        foreach ($contents as $item) {
+            $text = [];
+            foreach ((array) ($item['parts'] ?? []) as $part) {
+                if (isset($part['text']) && is_string($part['text'])) {
+                    $text[] = $part['text'];
+                }
+            }
+            $text = trim(implode("\n", $text));
+            if ($text === '') {
+                continue;
+            }
+
+            $messages[] = [
+                'role' => ($item['role'] ?? 'user') === 'model' ? 'assistant' : 'user',
+                'content' => $text,
+            ];
+        }
+
+        $payload = [
+            'model' => $this->chatModel,
+            'messages' => $messages,
+            'temperature' => $temperature,
+        ];
+
+        $effort = trim((string) config('services.ai.reasoning_effort'));
+        if ($effort !== '') {
+            $payload['reasoning_effort'] = $effort;
+        }
+
+        try {
+            $response = Http::timeout(90)
+                ->withToken($this->key)
+                ->acceptJson()
+                ->post($this->baseUrl . '/chat/completions', $payload);
+
+            if (!$response->successful()) {
+                Log::warning('AI chat/completions failed', [
+                    'model' => $this->chatModel,
+                    'status' => $response->status(),
+                    'body' => substr((string) $response->body(), 0, 300),
+                ]);
+
+                return null;
+            }
+
+            $content = $response->json('choices.0.message.content');
+            if (!is_string($content)) {
+                return null;
+            }
+
+            // Bỏ phần suy luận nếu model trả về trong thẻ <think>
+            $content = trim((string) preg_replace('/<think>.*?<\/think>/s', '', $content));
+
+            return ['candidates' => [['content' => ['parts' => [['text' => $content]]]]]];
+        } catch (\Throwable $e) {
+            $this->logFailure('chat/completions', $e);
+
+            return null;
+        }
+    }
+
+    private function openaiEmbed(string $text): ?array
+    {
+        // Endpoint hiện tại không hỗ trợ embeddings: để trống AI_EMBEDDING_MODEL thì bỏ qua.
+        if (trim($this->openaiEmbeddingModel) === '') {
+            return null;
+        }
+
+        try {
+            $response = Http::timeout(20)
+                ->withToken($this->key)
+                ->acceptJson()
+                ->post($this->baseUrl . '/embeddings', [
+                    'model' => $this->openaiEmbeddingModel,
+                    'input' => $text,
+                ]);
+
+            if (!$response->successful()) {
+                Log::warning('AI embeddings failed', [
+                    'model' => $this->openaiEmbeddingModel,
+                    'status' => $response->status(),
+                    'body' => substr((string) $response->body(), 0, 300),
+                ]);
+
+                return null;
+            }
+
+            $values = $response->json('data.0.embedding');
+
+            return is_array($values) ? $values : null;
+        } catch (\Throwable $e) {
+            $this->logFailure('embeddings', $e);
 
             return null;
         }

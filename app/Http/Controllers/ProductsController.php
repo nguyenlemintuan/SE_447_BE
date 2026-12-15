@@ -16,7 +16,9 @@ class ProductsController extends Controller
     public function getData()
     {
         // Lấy sản phẩm + số lượng bán từ order_items
+        // Khách hàng không thấy sản phẩm admin đã ẩn (status = inactive)
         $data = Products::with('reviews.user')
+            ->where('products.status', '!=', 'inactive')
             ->leftJoin('order_items', 'products.id', '=', 'order_items.product_id')
             ->select(
                 'products.*',
@@ -83,7 +85,7 @@ class ProductsController extends Controller
             'brand' => $request->brand,
             'description' => $request->description,
             'specs' => $request->specs,
-            'warranty' => $request->warranty,
+            'warranty' => $request->warranty ?? 12,
             'status' => $request->status,
         ]);
         return response()->json([
@@ -111,7 +113,7 @@ class ProductsController extends Controller
             'brand' => $request->brand,
             'description' => $request->description,
             'specs' => $request->specs,
-            'warranty' => $request->warranty,
+            'warranty' => $request->warranty ?? 12,
             'status' => $request->status,
         ]);
         return response()->json([

@@ -58,7 +58,13 @@ class OrdersController extends Controller
             ], 404);
         }
 
-        $order->delete();
+        DB::transaction(function () use ($order) {
+            // Đơn chưa huỷ thì đang giữ hàng: hoàn lại kho trước khi xoá
+            if ((int) $order->tinh_trang !== 0) {
+                $this->dieuChinhKho($order, +1);
+            }
+            $order->delete();
+        });
 
         return response()->json([
             'status'  => true,
@@ -215,21 +221,54 @@ public function getNewOrderCode()
         ], 404);
     }
 
-    // Cập nhật các thông tin cho phép sửa
-    $order->update([
-        'ten_nguoi_nhan' => $request->ten_nguoi_nhan,
-        'so_dien_thoai'  => $request->so_dien_thoai,
-        'tinh_trang'     => $request->tinh_trang,
-        'is_thanh_toan'  => $request->is_thanh_toan,
-        'tong_tien'      => $request->tong_tien,
-    ]);
+    // Chưa thanh toán thì chưa được giao: chặn chuyển sang Đang giao / Đã giao
+    $daThanhToan = $request->has('is_thanh_toan') ? (bool) $request->is_thanh_toan : (int) $order->is_thanh_toan === 1;
+    if (!$daThanhToan && in_array((int) $request->tinh_trang, [Orders::DANG_GIAO, Orders::DA_GIAO], true)) {
+        return response()->json([
+            'status'  => false,
+            'message' => 'Đơn hàng chưa thanh toán, chưa thể chuyển sang Đang giao hoặc Đã giao.',
+        ], 422);
+    }
+
+    DB::transaction(function () use ($order, $request) {
+        $cu  = (int) $order->tinh_trang;
+        $moi = (int) $request->tinh_trang;
+
+        // Huỷ đơn (0) thì hoàn kho; mở lại đơn đã huỷ thì trừ kho lại, để tồn kho khách thấy khớp với admin
+        if ($cu !== 0 && $moi === 0) {
+            $this->dieuChinhKho($order, +1);
+        } elseif ($cu === 0 && $moi !== 0) {
+            $this->dieuChinhKho($order, -1);
+        }
+
+        // Cập nhật các thông tin cho phép sửa; trường không gửi lên thì giữ nguyên, không ghi đè null
+        $order->update(array_filter(
+            $request->only(['ten_nguoi_nhan', 'so_dien_thoai', 'tinh_trang', 'is_thanh_toan', 'tong_tien']),
+            fn ($v) => $v !== null
+        ));
+    });
 
     return response()->json([
         'status'  => true,
-        'data'    => $order,
+        'data'    => $order->fresh(),
         'message' => 'Cập nhật đơn hàng thành công.'
     ]);
 }
+
+    /**
+     * Cộng (+1) hoặc trừ (-1) tồn kho theo các dòng order_items của đơn.
+     */
+    private function dieuChinhKho(Orders $order, int $chieu): void
+    {
+        foreach ($order->items()->get() as $item) {
+            $product = Products::lockForUpdate()->find($item->product_id);
+            if (!$product) {
+                continue;
+            }
+            $product->quantity = max((int) $product->quantity + $chieu * (int) $item->quantity, 0);
+            $product->save();
+        }
+    }
  public function getChiTietDonHangKhachHang(Request $request)
     {
         $data = Orders::where('orders.id', $request->id)

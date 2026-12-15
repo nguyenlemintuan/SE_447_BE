@@ -13,6 +13,12 @@ class Orders extends Model
     protected $table = 'orders';
 
     // Các cột cho phép fill
+    // Trạng thái giao hàng (cột tinh_trang)
+    public const DA_HUY    = 0;
+    public const DA_GIAO   = 1;
+    public const DANG_GIAO = 2;
+    public const CHO_XU_LY = 3; // mới đặt / chờ thanh toán / chờ giao
+
     protected $fillable = [
         'ma_don_hang',
         'ma_giao_dich',
@@ -40,8 +46,15 @@ class Orders extends Model
         return $this->belongsTo(Voucher::class, 'id_voucher');
     }
 
+    // Các dòng sản phẩm của đơn (bảng order_items)
+    public function items()
+    {
+        return $this->hasMany(OrderItem::class, 'order_id');
+    }
+
+    // Mỗi đơn hiện chứa một sản phẩm: lấy qua order_items (bảng orders không có cột id_san_pham)
     public function product()
     {
-        return $this->belongsTo(Products::class, 'id_san_pham');
+        return $this->hasOneThrough(Products::class, OrderItem::class, 'order_id', 'id', 'id', 'product_id');
     }
 }

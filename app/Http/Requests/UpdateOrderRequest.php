@@ -17,7 +17,7 @@ class UpdateOrderRequest extends FormRequest
             'id'             => 'required|exists:orders,id',
             'ten_nguoi_nhan' => 'nullable|string|max:255',
             'so_dien_thoai'  => 'nullable|string|max:20',
-            'tinh_trang' => 'required|integer',
+            'tinh_trang' => 'required|integer|in:0,1,2,3',
             'is_thanh_toan'  => 'boolean',
             'tong_tien'      => 'nullable|numeric|min:0',
         ];

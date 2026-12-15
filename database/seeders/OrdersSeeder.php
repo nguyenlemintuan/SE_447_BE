@@ -27,7 +27,7 @@ class OrdersSeeder extends Seeder
                 'tien_hang' => 34990000,
                 'tong_tien' => 34990000,
                 'is_thanh_toan' => 1,
-                'tinh_trang' => 2 // đã giao
+                'tinh_trang' => 2 // đang giao
             ],
 
             [
@@ -41,7 +41,7 @@ class OrdersSeeder extends Seeder
                 'tien_hang' => 53980000,
                 'tong_tien' => 53980000,
                 'is_thanh_toan' => 1,
-                'tinh_trang' => 1 // đang giao
+                'tinh_trang' => 1 // đã giao
             ],
 
             [
@@ -87,5 +87,11 @@ class OrdersSeeder extends Seeder
             ],
 
         ]);
+
+        // Gán ngày đặt rải trong 10 ngày gần đây để lịch sử đơn và biểu đồ dashboard có dữ liệu
+        foreach (DB::table('orders')->orderBy('id')->pluck('id') as $i => $id) {
+            $ngay = now()->subDays(10 - 2 * $i);
+            DB::table('orders')->where('id', $id)->update(['created_at' => $ngay, 'updated_at' => $ngay]);
+        }
     }
 }

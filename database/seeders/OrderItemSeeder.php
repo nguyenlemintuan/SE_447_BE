@@ -15,6 +15,8 @@ class OrderItemSeeder extends Seeder
         DB::table('order_items')->truncate();
         Schema::enableForeignKeyConstraints();
 
-        // Không seed dữ liệu
+        // Tạo order_items cho các đơn mẫu (ghép sản phẩm theo ảnh/giá), dùng chung logic với migration bù dữ liệu
+        $migration = require database_path('migrations/2026_12_11_000001_backfill_order_items_and_order_dates.php');
+        $migration->up();
     }
 }

@@ -19,8 +19,8 @@ class SePayService
      */
     public function buildQrUrl(float|int $amount, string $description): string
     {
-        $bank      = (string) config('sepay.bank_name', 'MBBank');
-        $acc       = (string) config('sepay.account_number', '6352083860228');
+        $bank      = (string) config('sepay.bank_name');
+        $acc       = (string) config('sepay.account_number');
         $template  = (string) config('sepay.qr_template', 'compact');
         $holder    = (string) config('sepay.account_holder', 'NGUYEN LE MINH TUAN');
         $intAmount = max(0, (int) round((float) $amount));
@@ -50,8 +50,8 @@ class SePayService
         return [
             'ma_giao_dich' => $cleanCode,
             'tong_tien'    => $intAmount,
-            'bank'         => (string) config('sepay.bank_name', 'MBBank'),
-            'acc'          => (string) config('sepay.account_number', '6352083860228'),
+            'bank'         => (string) config('sepay.bank_name'),
+            'acc'          => (string) config('sepay.account_number'),
             'holder'       => (string) config('sepay.account_holder', 'NGUYEN LE MINH TUAN'),
             'qr_url'       => $this->buildQrUrl($intAmount, $cleanCode),
         ];
@@ -127,7 +127,7 @@ class SePayService
                 $savedCode = $existing?->code ?: ($tx['code'] ?? null);
 
                 $row = [
-                    'gateway'         => (string) ($tx['bank_brand_name'] ?? config('sepay.bank_name', 'MBBank')),
+                    'gateway'         => (string) ($tx['bank_brand_name'] ?? config('sepay.bank_name')),
                     'transactionDate' => (string) ($tx['transaction_date'] ?? now()->toDateTimeString()),
                     'accountNumber'   => (string) ($tx['account_number'] ?? $accountNumber),
                     'subAccount'      => $tx['sub_account'] ?? null,
@@ -169,7 +169,7 @@ class SePayService
         $accountNumber  = (string) ($data['accountNumber'] ?? config('sepay.account_number'));
 
         $row = [
-            'gateway'         => (string) ($data['gateway'] ?? config('sepay.bank_name', 'MBBank')),
+            'gateway'         => (string) ($data['gateway'] ?? config('sepay.bank_name')),
             'transactionDate' => (string) ($data['transactionDate'] ?? now()->toDateTimeString()),
             'accountNumber'   => $accountNumber,
             'subAccount'      => $data['subAccount'] ?? null,
