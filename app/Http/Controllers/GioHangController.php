@@ -32,6 +32,9 @@ class GioHangController extends Controller
             if ($product->status === 'inactive') {
                 return response()->json(['status' => false, 'message' => 'Sản phẩm đã ngừng bán'], 422);
             }
+            if ($product->status === 'out_of_stock') {
+                return response()->json(['status' => false, 'message' => 'Sản phẩm tạm hết hàng'], 422);
+            }
 
             $cartItem = GioHang::where('user_id', $user->id)
                 ->where('product_id', $product->id)
@@ -125,6 +128,12 @@ class GioHangController extends Controller
                 return response()->json([
                     'status' => false,
                     'message' => 'Sản phẩm "' . ($product->title ?? '#' . $item->product_id) . '" đã ngừng bán, vui lòng xoá khỏi giỏ hàng.',
+                ], 422);
+            }
+            if ($product->status === 'out_of_stock') {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Sản phẩm "' . $product->title . '" tạm hết hàng, vui lòng xoá khỏi giỏ hàng.',
                 ], 422);
             }
             if ((int) $product->quantity < (int) $item->quantity) {

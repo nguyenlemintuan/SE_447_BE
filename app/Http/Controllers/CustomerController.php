@@ -160,16 +160,36 @@ class CustomerController extends Controller
         'data'   => $customers
     ]);
 }
- public function statistical(Request $request)
+    public function statistical(Request $request)
     {
-        $from = $request->query('from') ?? '2000-01-01';
-        $to = $request->query('to') ?? now()->format('Y-m-d');
+        $request->validate([
+            'from' => 'nullable|date_format:Y-m-d',
+            'to'   => 'nullable|date_format:Y-m-d|after_or_equal:from',
+        ], [
+            'from.date_format'  => 'Ngày bắt đầu không hợp lệ.',
+            'to.date_format'    => 'Ngày kết thúc không hợp lệ.',
+            'to.after_or_equal' => 'Ngày kết thúc phải sau hoặc bằng ngày bắt đầu.',
+        ]);
 
+        // Khoảng ngày người dùng chọn là giờ Việt Nam; created_at lưu theo UTC
+        $tz   = 'Asia/Ho_Chi_Minh';
+        $from = \Carbon\Carbon::parse($request->query('from', '2000-01-01'), $tz)->startOfDay()->utc();
+        $to   = \Carbon\Carbon::parse($request->query('to', now($tz)->toDateString()), $tz)->endOfDay()->utc();
+
+        // Gom theo khách hàng (một khách có thể đặt cho nhiều người nhận), bỏ đơn đã huỷ
         $data = DB::table('orders')
-            ->select('id_khach_hang', 'ten_nguoi_nhan', DB::raw('COUNT(*) as orders'), DB::raw('SUM(tong_tien) as total'), DB::raw('MAX(tong_tien) as maxOrder'))
-            ->whereBetween('created_at', [$from.' 00:00:00', $to.' 23:59:59'])
-            ->groupBy('id_khach_hang', 'ten_nguoi_nhan')
-            ->orderBy('total', 'desc')
+            ->join('customers', 'customers.id', '=', 'orders.id_khach_hang')
+            ->where('orders.tinh_trang', '!=', Orders::DA_HUY)
+            ->whereBetween('orders.created_at', [$from, $to])
+            ->groupBy('orders.id_khach_hang', 'customers.ho_va_ten')
+            ->select(
+                'orders.id_khach_hang',
+                'customers.ho_va_ten as ten_nguoi_nhan',
+                DB::raw('COUNT(*) as orders'),
+                DB::raw('SUM(orders.tong_tien) as total'),
+                DB::raw('MAX(orders.tong_tien) as maxOrder')
+            )
+            ->orderByDesc('total')
             ->get();
 
         return response()->json(['data' => $data]);
