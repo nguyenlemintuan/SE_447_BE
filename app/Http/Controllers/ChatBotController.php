@@ -9,6 +9,7 @@ use App\Services\GeminiService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 
 class ChatBotController extends Controller
 {
@@ -18,7 +19,8 @@ class ChatBotController extends Controller
             'message' => ['required', 'string', 'max:1000'],
             'history' => ['nullable', 'array', 'max:20'],
             'history.*.role' => ['required_with:history', 'string'],
-            'history.*.text' => ['required_with:history', 'string', 'max:2000'],
+            // Không giới hạn chặt độ dài từng tin: câu trả lời tư vấn của AI có thể dài, buildContents tự cắt bớt
+            'history.*.text' => ['required_with:history', 'string', 'max:20000'],
         ]);
 
         $message = trim($validated['message']);
@@ -30,7 +32,7 @@ class ChatBotController extends Controller
 
         if (!$gemini->configured()) {
             return response()->json([
-                'error' => 'Chatbot chưa được cấu hình. Vui lòng thêm GEMINI_API_KEY vào .env.',
+                'error' => 'Chatbot chưa được cấu hình. Vui lòng thêm AI_API_KEY (hoặc GEMINI_API_KEY) vào .env.',
             ], 503);
         }
 
@@ -64,7 +66,8 @@ class ChatBotController extends Controller
             $contents = $this->buildContents($validated['history'] ?? [], $message);
 
             // 4. Ask Gemini for structured JSON (reply + suggested product_ids)
-            $ai = $gemini->chatJson($systemInstruction, $contents, 0.35);
+            $result = $gemini->chatJsonWithText($systemInstruction, $contents, 0.35);
+            $ai = $result['json'];
 
             $reply = is_array($ai) && !empty($ai['reply']) && is_string($ai['reply'])
                 ? trim($ai['reply'])
@@ -74,6 +77,16 @@ class ChatBotController extends Controller
                 ? $ai['product_ids']
                 : [];
 
+            // Model trả văn bản thường thay vì JSON: dùng luôn câu trả lời đó, khỏi gọi AI lần hai
+            if (!$reply && is_string($result['text']) && !str_starts_with(ltrim($result['text']), '{')) {
+                $reply = trim($result['text']);
+            }
+
+            // Không có product_ids (model quên hoặc trả văn bản thường): tự dò tên sản phẩm được nhắc trong câu trả lời
+            if ($reply && empty($productIds)) {
+                $productIds = $this->productIdsInText($catalog, $reply);
+            }
+
             // Fallback to plain text if structured JSON failed
             if (!$reply) {
                 $reply = $gemini->chatText(
@@ -81,6 +94,9 @@ class ChatBotController extends Controller
                     $contents,
                     0.4
                 );
+                if ($reply) {
+                    $productIds = $this->productIdsInText($catalog, $reply);
+                }
             }
 
             if (!$reply) {
@@ -179,7 +195,8 @@ class ChatBotController extends Controller
 
     private function formatVouchers(): string
     {
-        $vouchers = Voucher::query()->where('tinh_trang', 1)->get();
+        // Chỉ voucher đang bật và còn hạn, cùng điều kiện với lúc khách checkout
+        $vouchers = Voucher::dangHieuLuc()->get();
 
         if ($vouchers->isEmpty()) {
             return 'Hiện chưa có mã giảm giá nào đang hoạt động.';
@@ -245,6 +262,10 @@ class ChatBotController extends Controller
             if ($text === '') {
                 continue;
             }
+            // Giữ prompt gọn: tin cũ quá dài chỉ cần phần đầu để AI nắm ngữ cảnh
+            if (mb_strlen($text) > 1500) {
+                $text = mb_substr($text, 0, 1500) . '…';
+            }
 
             $rawRole = strtolower((string) ($item['role'] ?? 'user'));
             $role = in_array($rawRole, ['model', 'assistant', 'ai', 'bot'], true) ? 'model' : 'user';
@@ -261,6 +282,50 @@ class ChatBotController extends Controller
         ];
 
         return $contents;
+    }
+
+    /**
+     * Tìm các sản phẩm trong danh mục được nhắc tên trong câu trả lời (theo thứ tự xuất hiện, tối đa 4).
+     * Chấp nhận tên rút gọn bỏ bớt chữ đầu ("Sony WH-1000XM5" cho "Tai nghe Sony WH-1000XM5");
+     * tên dài hơn được ưu tiên để "iPhone 15 Pro Max" không bị nhận nhầm thành "iPhone 15".
+     */
+    public function productIdsInText(Collection $catalog, string $text): array
+    {
+        $norm = fn (string $s) => ' ' . trim((string) preg_replace('/[^a-z0-9]+/', ' ', Str::ascii(mb_strtolower($s)))) . ' ';
+        $haystack = $norm($text);
+        $generic = ['pro', 'plus', 'max', 'ultra', 'mini', 'lite', '5g', '4g', 'gb', 'tb', 'inch', 'gen'];
+
+        $found = [];
+        foreach ($catalog as $p) {
+            $tokens = array_values(array_filter(explode(' ', trim($norm((string) $p->title)))));
+            for ($i = 0; $i <= count($tokens) - 2; $i++) {
+                $variant = array_slice($tokens, $i);
+                if ($i > 0 && in_array($variant[0], $generic, true)) {
+                    break;
+                }
+                $needle = ' ' . implode(' ', $variant) . ' ';
+                $offset = 0;
+                while (($pos = strpos($haystack, $needle, $offset)) !== false) {
+                    $found[] = ['id' => $p->id, 'pos' => $pos, 'len' => strlen($needle)];
+                    $offset = $pos + 1;
+                }
+            }
+        }
+
+        // Tên dài nhận trước; tên ngắn nằm lọt trong vùng của tên dài đã nhận thì bỏ
+        usort($found, fn ($a, $b) => $b['len'] <=> $a['len']);
+        $taken = [];
+        foreach ($found as $m) {
+            foreach ($taken as $t) {
+                if ($m['pos'] < $t['pos'] + $t['len'] && $t['pos'] < $m['pos'] + $m['len']) {
+                    continue 2;
+                }
+            }
+            $taken[] = $m;
+        }
+        usort($taken, fn ($a, $b) => $a['pos'] <=> $b['pos']);
+
+        return array_slice(array_values(array_unique(array_column($taken, 'id'))), 0, 4);
     }
 
     private function resolveProducts(Collection $catalog, array $productIds): array

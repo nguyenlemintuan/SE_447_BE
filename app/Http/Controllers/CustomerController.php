@@ -6,10 +6,8 @@ use App\Http\Requests\CustomerRequest;
 use App\Http\Requests\themCustomerRequest;
 use App\Models\Customer;
 use App\Models\Orders;
-use App\Models\Products;
 use App\Models\Voucher;
 use Illuminate\Http\Request;
-use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -17,7 +15,7 @@ class CustomerController extends Controller
 {
      public function getData(Request $request)
     {
-        $user = Auth::user();
+        $user = Auth::guard('sanctum')->user();
 
         if (!$user) {
             return response()->json([
@@ -31,18 +29,11 @@ class CustomerController extends Controller
             'data' => $user
         ]);
     }
-     public function getDataSanPham()
-    {
-        $data = Products::get();
-
-        return response()->json([
-            'data' => $data
-        ]);
-    }
-
      public function getDataOrders()
     {
-        $data = Orders::get();
+        // Chỉ trả về đơn hàng của chính khách hàng đang đăng nhập
+        $user = Auth::guard('sanctum')->user();
+        $data = Orders::where('id_khach_hang', $user->id)->orderByDesc('id')->get();
 
         return response()->json([
             'data' => $data
@@ -67,7 +58,8 @@ class CustomerController extends Controller
     public function checkToken()
     {
         $user = Auth::guard('sanctum')->user();
-        if ($user) {
+        // Chỉ token của khách hàng mới hợp lệ ở đây (token quản trị bị từ chối)
+        if ($user instanceof Customer) {
             return response()->json([
                 'status' => 1,
                 'ho_ten' => $user->ho_va_ten,
@@ -185,6 +177,12 @@ class CustomerController extends Controller
      public function updateProfile(Request $request)
     {
         $user = Auth::guard('sanctum')->user();
+        $request->validate([
+            'ho_va_ten'     => 'required|string|max:255',
+            'email'         => 'required|email|max:255|unique:customers,email,' . $user->id,
+            'so_dien_thoai' => 'nullable|string|max:20',
+            'dia_chi'       => 'nullable|string|max:255',
+        ]);
         $data = Customer::find($user->id);
         if ($data) {
             $data->update([
@@ -207,6 +205,10 @@ class CustomerController extends Controller
      public function updatePassword(Request $request)
     {
         $user = Auth::guard('sanctum')->user();
+        $request->validate([
+            'old_password' => 'required|string',
+            'password'     => 'required|string|min:6|max:30',
+        ]);
         $data = Customer::find($user->id);
         if ($data && Hash::check($request->old_password, $data->password)) {
             $data->update([
@@ -222,38 +224,5 @@ class CustomerController extends Controller
                 'message'   => 'Mật khẩu cũ không đúng!',
             ]);
         }
-    }
-     public function pay(){
-        $client = new \GuzzleHttp\Client();
-        $payload = [
-                "USERNAME"  => "0905799210",
-                "PASSWORD"  => "",
-                "DAY_BEGIN" => Carbon::today()->format("d/m/Y"),
-                "DAY_END"   => Carbon::today()->format("d/m/Y"),
-                "NUMBER_MB" => "0905799210"
-        ];
-        try{
-            $res = $client->post("https://api-mb.dzmid.io.vn/api/transactions", [
-                'json' => $payload,
-            ]);
-            $data = json_decode($res->getBody(),true);
-            foreach($data['data']['transactionHistoryList'] as $key => $value){
-                $ma_don_hang = $this->layMaDonHang($value["description"]);
-                $tong_tien = $value["creditAmount"];
-                Orders::where('ma_don_hang',$ma_don_hang)
-                ->where('tong_tien',$tong_tien)
-                ->update([
-                    'is_thanh_toan' => 1
-                ]);
-
-            }
-        }
-        catch(\Throwable $th){
-
-        }
-    }
-    function layMaDonHang($text) {
-        preg_match('/DH\d+/', $text, $matches);
-        return $matches[0] ?? null;
     }
 }

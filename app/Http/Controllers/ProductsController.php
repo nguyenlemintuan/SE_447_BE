@@ -6,6 +6,8 @@ use App\Http\Requests\CapNhatProductsRequest;
 use App\Http\Requests\deleteProductsRequest;
 use App\Http\Requests\themProductsRequest;
 use Illuminate\Http\Request;
+use App\Models\GioHang;
+use App\Models\OrderItem;
 use App\Models\Products;
 use App\Models\Review;
 use Illuminate\Support\Facades\Auth;
@@ -17,7 +19,7 @@ class ProductsController extends Controller
     {
         // Lấy sản phẩm + số lượng bán từ order_items
         // Khách hàng không thấy sản phẩm admin đã ẩn (status = inactive)
-        $data = Products::with('reviews.user')
+        $data = Products::with('reviews.user:id,ho_va_ten')
             ->where('products.status', '!=', 'inactive')
             ->leftJoin('order_items', 'products.id', '=', 'order_items.product_id')
             ->select(
@@ -58,7 +60,7 @@ class ProductsController extends Controller
 
     public function getDataAdmin()
     {
-        $data = Products::with('reviews.user')->get();
+        $data = Products::with('reviews.user:id,ho_va_ten')->get();
 
         $data->transform(function ($product) {
             $ratings = $product->reviews->pluck('rating');
@@ -96,10 +98,29 @@ class ProductsController extends Controller
 
     public function delete(deleteProductsRequest $request)
     {
-        Products::find($request->id)->delete();
+        $product = Products::find($request->id);
+
+        $daCoDon = DB::transaction(function () use ($product) {
+            // Gỡ sản phẩm khỏi giỏ hàng của khách (gio_hangs có khoá ngoại tới products)
+            GioHang::where('product_id', $product->id)->delete();
+
+            // Đã có đơn hàng: xoá thật sẽ xoá dây chuyền order_items, mất lịch sử bán và không hoàn kho được.
+            // Khi đó chỉ chuyển sang "ngừng bán" (inactive) để ẩn khỏi cửa hàng.
+            if (OrderItem::where('product_id', $product->id)->exists()) {
+                $product->update(['status' => 'inactive']);
+                return true;
+            }
+
+            Review::where('product_id', $product->id)->delete();
+            $product->delete();
+            return false;
+        });
+
         return response()->json([
             'status' => true,
-            'message' => "Đã xóa sản phẩm thành công.",
+            'message' => $daCoDon
+                ? 'Sản phẩm đã có đơn hàng nên được chuyển sang "Ngừng bán" thay vì xoá, để giữ lịch sử đơn hàng.'
+                : 'Đã xóa sản phẩm thành công.',
         ]);
     }
     public function create(themProductsRequest $request)
@@ -121,10 +142,25 @@ class ProductsController extends Controller
             'message' => "Đã thêm sản phẩm thành công."
         ]);
     }
+    /**
+     * Chi tiết sản phẩm cho trang khách hàng: không trả về sản phẩm admin đã ẩn.
+     */
+    public function showPublic($id)
+    {
+        if (Products::where('id', $id)->where('status', 'inactive')->exists()) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'Không tìm thấy sản phẩm.'
+            ], 404);
+        }
+
+        return $this->show($id);
+    }
+
    public function show($id)
 {
     // Lấy sản phẩm
-    $product = Products::with('reviews.user')
+    $product = Products::with('reviews.user:id,ho_va_ten')
         ->leftJoin('order_items', 'products.id', '=', 'order_items.product_id')
         ->select(
             'products.*',
@@ -177,8 +213,15 @@ class ProductsController extends Controller
 
         $request->validate([
             'rating' => 'required|integer|min:1|max:5',
-            'comment' => 'nullable|string'
+            'comment' => 'nullable|string|max:2000'
         ]);
+
+        if (!Products::whereKey($id)->exists()) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Sản phẩm không tồn tại.'
+            ], 404);
+        }
 
         $review = new Review();
         $review->product_id = $id;
@@ -186,6 +229,8 @@ class ProductsController extends Controller
         $review->rating = $request->rating;
         $review->comment = $request->comment;
         $review->save();
+        // Trả kèm tên người đánh giá để giao diện hiển thị ngay
+        $review->load('user:id,ho_va_ten');
 
         return response()->json([
             'status' => 'success',
@@ -195,7 +240,7 @@ class ProductsController extends Controller
 
     public function getReviews($id)
     {
-        $reviews = Review::with('user:id,name')
+        $reviews = Review::with('user:id,ho_va_ten')
             ->where('product_id', $id)
             ->orderBy('created_at', 'desc')
             ->get();

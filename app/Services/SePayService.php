@@ -66,7 +66,10 @@ class SePayService
         $accountNumber = trim((string) config('sepay.account_number'));
 
         if ($apiToken === '' || $accountNumber === '') {
-            Log::warning('Thiếu cấu hình SEPAY_API_TOKEN hoặc SEPAY_ACCOUNT_NUMBER.');
+            // Trang thanh toán hỏi trạng thái vài giây một lần: chỉ ghi cảnh báo tối đa 10 phút/lần cho đỡ đầy log
+            if (\Illuminate\Support\Facades\Cache::add('sepay_thieu_cau_hinh_da_bao', true, now()->addMinutes(10))) {
+                Log::warning('Thiếu cấu hình SEPAY_API_TOKEN hoặc SEPAY_ACCOUNT_NUMBER: chỉ xác nhận thanh toán được qua webhook.');
+            }
             return false;
         }
 

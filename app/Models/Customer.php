@@ -20,6 +20,11 @@ class Customer extends Authenticatable
         'ngay_sinh',
     ];
 
+    protected $hidden = [
+        'password',
+        'remember_token',
+    ];
+
     public function orders()
     {
         return $this->hasMany(Orders::class, 'id_khach_hang');

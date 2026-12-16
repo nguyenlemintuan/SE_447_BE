@@ -9,8 +9,9 @@ class CustomerRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'email'    => 'required|email|exists:customers,email',
-            'password' => 'required|min:6|max:255',
+            // Không dùng "exists" để tránh lộ email nào có tài khoản; sai email/mật khẩu trả cùng một thông báo
+            'email'    => 'required|email',
+            'password' => 'required|max:255',
         ];
     }
     public function messages()
@@ -18,9 +19,7 @@ class CustomerRequest extends FormRequest
         return [
             'email.required'    => 'Email không được để trống.',
             'email.email'       => 'Email không đúng định dạng.',
-            'email.exists'      => 'Email không tồn tại.',
             'password.required' => 'Mật khẩu không được để trống.',
-            'password.min'      => 'Mật khẩu phải có ít nhất 6 ký tự.',
             'password.max'      => 'Mật khẩu không được quá 255 ký tự.',
         ];
     }

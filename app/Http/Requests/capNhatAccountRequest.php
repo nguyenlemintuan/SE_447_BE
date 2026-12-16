@@ -15,8 +15,8 @@ class capNhatAccountRequest extends FormRequest
         return [
             'id' => 'required|exists:admin_accounts,id',
             'ho_va_ten' => 'required',
-            'email' => 'required|email',
-            'password' => 'required|min:6',
+            'email' => 'required|email|unique:admin_accounts,email,' . $this->id,
+            'password' => 'nullable|min:6|max:30',
             'so_dien_thoai' => 'required|digits_between:10,12',
             'dia_chi' => 'required|string',
             'ngay_sinh' => 'required|date',
@@ -39,11 +39,13 @@ class capNhatAccountRequest extends FormRequest
         'email.required' => 'Email là bắt buộc',
         'email.email'    => 'Email không đúng định dạng',
         'email.max'      => 'Email không được vượt quá 255 ký tự',
+        'email.unique'   => 'Email này đã được dùng cho tài khoản khác',
 
         // Password
         'password.required' => 'Mật khẩu là bắt buộc',
         'password.string'   => 'Mật khẩu phải là chuỗi ký tự',
         'password.min'      => 'Mật khẩu phải có ít nhất 6 ký tự',
+        'password.max'      => 'Mật khẩu không được vượt quá 30 ký tự',
 
         // Số điện thoại
         'so_dien_thoai.required'       => 'Số điện thoại là bắt buộc',

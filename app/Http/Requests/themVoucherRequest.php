@@ -16,6 +16,9 @@ class themVoucherRequest extends FormRequest
     {
         return [
             'ma_code'               => 'required|unique:vouchers,ma_code',
+            'ten_voucher'           => 'required|string|max:255',
+            'hinh_anh'              => 'nullable|string|max:255',
+            'tinh_trang'            => 'nullable|boolean',
             'thoi_gian_bat_dau'     => 'required|date',
             'thoi_gian_ket_thuc'    => 'required|date|after:thoi_gian_bat_dau',
             'loai_giam'             => 'required|integer',

@@ -46,6 +46,7 @@ class VoucherControllerr extends Controller
                 'id_san_pham'           => $user->id,
                 'so_tien_toi_da'        => $request->so_tien_toi_da,
                 'don_hang_toi_thieu'    => $request->don_hang_toi_thieu,
+                'tinh_trang'            => $request->has('tinh_trang') ? (int) $request->boolean('tinh_trang') : 1,
             ]);
 
             return response()->json([
@@ -75,6 +76,7 @@ class VoucherControllerr extends Controller
                 'id_san_pham'           => $user->id,
                 'so_tien_toi_da'        => $request->so_tien_toi_da,
                 'don_hang_toi_thieu'    => $request->don_hang_toi_thieu,
+                'tinh_trang'            => (int) $request->boolean('tinh_trang'),
             ]);
 
             return response()->json([

@@ -18,5 +18,12 @@ return Application::configure(basePath: dirname(__DIR__))
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
-        //
+        // Gọi API quá giới hạn (throttle): trả thông báo tiếng Việt thay cho "Too Many Attempts."
+        $exceptions->render(function (\Illuminate\Http\Exceptions\ThrottleRequestsException $e, \Illuminate\Http\Request $request) {
+            if ($request->is('api/*')) {
+                $message = 'Bạn thao tác hơi nhanh, vui lòng đợi khoảng 1 phút rồi thử lại.';
+
+                return response()->json(['status' => false, 'message' => $message, 'error' => $message], 429, $e->getHeaders());
+            }
+        });
     })->create();

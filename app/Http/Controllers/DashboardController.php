@@ -20,7 +20,11 @@ class DashboardController extends Controller
         $totalRevenue = Orders::where($condition)->sum('tong_tien');
 
         $totalCustomers = Customer::count();
-        $bounceRate = rand(15, 35);
+        // Tỷ lệ đơn bị huỷ (tinh_trang = 0) trên tổng số đơn, tính từ dữ liệu thật
+        $allOrders  = Orders::count();
+        $cancelRate = $allOrders > 0
+            ? round(Orders::where('tinh_trang', Orders::DA_HUY)->count() * 100 / $allOrders, 1)
+            : 0;
 
         // Thống kê theo ngày
         $sales = Orders::where($condition)
@@ -39,7 +43,7 @@ class DashboardController extends Controller
                 'totalOrders' => $totalOrders,
                 'totalRevenue' => $totalRevenue,
                 'totalCustomers' => $totalCustomers,
-                'bounceRate' => $bounceRate,
+                'cancelRate' => $cancelRate,
                 'sales' => $sales
             ]
         ]);

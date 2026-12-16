@@ -14,10 +14,10 @@ class Review extends Model
         'comment'
     ];
 
-    // Mỗi review thuộc về 1 user
+    // Mỗi review thuộc về 1 khách hàng (user_id là id trong bảng customers)
     public function user(): BelongsTo
     {
-        return $this->belongsTo(User::class, 'user_id', 'id');
+        return $this->belongsTo(Customer::class, 'user_id', 'id');
     }
 
     // Mỗi review thuộc về 1 sản phẩm

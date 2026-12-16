@@ -34,6 +34,47 @@ class Orders extends Model
         'tinh_trang',
     ];
 
+    /**
+     * Mã đơn kế tiếp (DH001, DH002, ...) dựa trên đơn mới nhất; chỉ để hiển thị trước, không giữ chỗ.
+     */
+    public static function xemTruocMaDonHang(): string
+    {
+        $lastOrder = static::orderBy('id', 'desc')->first();
+
+        return static::maKeTiep($lastOrder?->ma_don_hang);
+    }
+
+    /**
+     * Sinh mã đơn mới không trùng. Gọi bên trong DB::transaction: dòng đơn mới nhất bị khoá
+     * (lockForUpdate) nên hai lượt đặt hàng cùng lúc phải chờ nhau, không sinh trùng mã.
+     */
+    public static function taoMaDonHang(): string
+    {
+        $lastOrder = static::orderBy('id', 'desc')->lockForUpdate()->first();
+        $ma = static::maKeTiep($lastOrder?->ma_don_hang);
+
+        while (static::where('ma_don_hang', $ma)->exists()) {
+            $ma = static::maKeTiep($ma);
+        }
+
+        return $ma;
+    }
+
+    private static function maKeTiep(?string $maHienTai): string
+    {
+        $so = $maHienTai ? (int) preg_replace('/[^0-9]/', '', $maHienTai) : 0;
+
+        return 'DH' . str_pad((string) ($so + 1), 3, '0', STR_PAD_LEFT);
+    }
+
+    // Tên sản phẩm của đơn (chỉ có giá trị khi đã eager-load quan hệ product, không phát sinh truy vấn thêm)
+    protected $appends = ['ten_san_pham'];
+
+    public function getTenSanPhamAttribute(): ?string
+    {
+        return $this->relationLoaded('product') ? $this->product?->title : null;
+    }
+
     // Quan hệ với customer
     public function customer()
     {

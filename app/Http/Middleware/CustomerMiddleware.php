@@ -21,7 +21,8 @@ class CustomerMiddleware
             return $next($request);
         }
         return response()->json([
+            'status'  => 0,
             'message' => 'Bạn cần đăng nhập để thực hiện chức năng này'
-        ]);
+        ], 401);
     }
 }

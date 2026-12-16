@@ -15,8 +15,9 @@ class AdminDangNhapRequest extends FormRequest
 
     {
         return [
-            'email' => 'required|exists:admin_accounts,email',
-            'password' => 'required|max:10|min:4'
+            // Không dùng "exists" để tránh lộ email nào có tài khoản; sai email/mật khẩu trả cùng một thông báo
+            'email' => 'required|email',
+            'password' => 'required|max:255'
         ];
     }
 

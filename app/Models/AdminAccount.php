@@ -22,4 +22,9 @@ class AdminAccount extends Authenticatable
         'ngay_sinh',
     ];
 
+    protected $hidden = [
+        'password',
+        'remember_token',
+    ];
+
 }

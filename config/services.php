@@ -42,8 +42,8 @@ return [
         'embedding_model' => env('GEMINI_EMBEDDING_MODEL', 'gemini-embedding-001'),
     ],
 
-    // Nhà cung cấp AI chuẩn OpenAI (/v1/chat/completions). Khi AI_PROVIDER=openai,
-    // GeminiService gọi endpoint này thay vì Google Gemini.
+    // Nhà cung cấp AI qua gateway. AI_PROVIDER=openai gọi {AI_BASE_URL}/chat/completions,
+    // AI_PROVIDER=anthropic gọi {AI_BASE_URL}/messages; GeminiService dùng thay cho Google Gemini.
     'ai' => [
         'provider' => env('AI_PROVIDER', 'gemini'),
         'base_url' => env('AI_BASE_URL'),

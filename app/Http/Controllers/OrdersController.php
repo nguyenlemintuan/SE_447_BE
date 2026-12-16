@@ -6,6 +6,7 @@ use App\Http\Requests\deleteOrderRequest;
 use App\Http\Requests\UpdateOrderRequest;
 use App\Models\Orders;
 use App\Models\Products;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -15,7 +16,7 @@ class OrdersController extends Controller
 {
     public function getData()
     {
-        $data = Orders::all();
+        $data = Orders::with('product:products.id,products.title')->orderByDesc('id')->get();
 
         return response()->json([
             'status' => true,
@@ -26,7 +27,8 @@ class OrdersController extends Controller
     public function getDonHangKhachHang()
     {
         $user = Auth::guard('sanctum')->user();
-        $data = Orders::where('id_khach_hang', $user->id)
+        $data = Orders::with('product:products.id,products.title')
+            ->where('id_khach_hang', $user->id)
             ->select(
                 'id',
                 'ma_don_hang',
@@ -74,7 +76,7 @@ class OrdersController extends Controller
 
     public function show($id)
     {
-        $order = Orders::find($id);
+        $order = Orders::with('product:products.id,products.title')->find($id);
 
         if (!$order) {
             return response()->json([
@@ -88,44 +90,35 @@ class OrdersController extends Controller
             'data'   => $order
         ]);
     }
-    private function generateOrderCode()
+    /**
+     * Chi tiết đơn cho khách hàng: chỉ xem được đơn của chính mình.
+     */
+    public function showCustomer($id)
     {
-        do {
-            $lastOrder = Orders::orderBy('id', 'desc')->first();
-            $nextNumber = 1;
+        $user  = Auth::guard('sanctum')->user();
+        $order = Orders::with('product:products.id,products.title')
+            ->where('id', $id)->where('id_khach_hang', $user->id)->first();
 
-            if ($lastOrder && $lastOrder->ma_don_hang) {
-                $num = (int) preg_replace('/[^0-9]/', '', $lastOrder->ma_don_hang);
-                $nextNumber = $num + 1;
-            }
+        if (!$order) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'Không tìm thấy đơn hàng.'
+            ], 404);
+        }
 
-            $ma_don_hang = 'DH' . str_pad($nextNumber, 3, '0', STR_PAD_LEFT);
-
-            // Nếu trùng thì tăng nextNumber
-        } while (Orders::where('ma_don_hang', $ma_don_hang)->exists());
-
-        return $ma_don_hang;
+        return response()->json([
+            'status' => true,
+            'data'   => $order
+        ]);
     }
 
-public function getNewOrderCode()
-{
-    $lastOrder = Orders::orderBy('id', 'desc')->first();
-
-    if ($lastOrder) {
-        // Giả sử mã dạng DHxxx
-        $lastNumber = (int)substr($lastOrder->ma_don_hang, 2);
-        $newNumber = $lastNumber + 1;
-    } else {
-        $newNumber = 1;
+    public function getNewOrderCode()
+    {
+        return response()->json([
+            'status'   => true,
+            'new_code' => Orders::xemTruocMaDonHang(),
+        ]);
     }
-
-    $newCode = 'DH' . str_pad($newNumber, 3, '0', STR_PAD_LEFT);
-
-    return response()->json([
-        'status' => true,
-        'new_code' => $newCode
-    ]);
-}
 
     public function store(Request $request)
     {
@@ -143,6 +136,9 @@ public function getNewOrderCode()
             $ordersCreated = [];
 
             foreach ($items as $item) {
+                if (!is_array($item)) {
+                    continue;
+                }
                 // Kiểm tra product_id có tồn tại
                 if (!isset($item['product_id']) || !isset($item['quantity'])) {
                     Log::warning('Item thiếu product_id hoặc quantity', $item);
@@ -158,7 +154,7 @@ public function getNewOrderCode()
                 // Kiểm tra đơn hàng tồn tại chưa
                 $existingOrder = Orders::where('id_khach_hang', $user->id)
                     ->whereNull('id_voucher')
-                    ->where('tinh_trang', 'Chưa xử lý')
+                    ->where('tinh_trang', Orders::CHO_XU_LY)
                     ->where('hinh_anh', $product->images)
                     ->first();
 
@@ -168,7 +164,7 @@ public function getNewOrderCode()
                     $existingOrder->save();
                     $ordersCreated[] = $existingOrder;
                 } else {
-                    $ma_don_hang = $this->generateOrderCode();
+                    $ma_don_hang = Orders::taoMaDonHang();
 
                     $order = Orders::create([
                         'id_khach_hang'  => $user->id,
@@ -176,12 +172,12 @@ public function getNewOrderCode()
                         'ma_giao_dich'   => $ma_don_hang,
                         'hinh_anh'       => $product->images,
                         'so_luong'       => $item['quantity'],
-                        'ten_nguoi_nhan' => $user->name ?? 'Khách hàng',
-                        'so_dien_thoai'  => $user->phone ?? '',
+                        'ten_nguoi_nhan' => $user->ho_va_ten ?? 'Khách hàng',
+                        'so_dien_thoai'  => $user->so_dien_thoai ?? '',
                         'tien_hang'      => $product->price ?? 0,
                         'tong_tien'      => ($product->price ?? 0) * $item['quantity'],
                         'is_thanh_toan'  => false,
-                        'tinh_trang'     => 0,
+                        'tinh_trang'     => Orders::CHO_XU_LY,
                     ]);
 
                     $ordersCreated[] = $order;
@@ -205,7 +201,6 @@ public function getNewOrderCode()
             return response()->json([
                 'status' => false,
                 'message' => 'Có lỗi xảy ra khi thêm giỏ hàng.',
-                'error'   => $e->getMessage()
             ], 500);
         }
     }
@@ -265,13 +260,23 @@ public function getNewOrderCode()
             if (!$product) {
                 continue;
             }
+            // Mở lại đơn đã huỷ: phải còn đủ hàng thì mới trừ kho (huỷ cả giao dịch nếu thiếu)
+            if ($chieu < 0 && (int) $product->quantity < (int) $item->quantity) {
+                throw new HttpResponseException(response()->json([
+                    'status'  => false,
+                    'message' => 'Sản phẩm "' . $product->title . '" chỉ còn ' . (int) $product->quantity
+                        . ' chiếc, không đủ để mở lại đơn hàng.',
+                ], 422));
+            }
             $product->quantity = max((int) $product->quantity + $chieu * (int) $item->quantity, 0);
             $product->save();
         }
     }
  public function getChiTietDonHangKhachHang(Request $request)
     {
+        $user = Auth::guard('sanctum')->user();
         $data = Orders::where('orders.id', $request->id)
+            ->where('orders.id_khach_hang', $user->id)
             ->join('customers', 'customers.id', 'orders.id_khach_hang')
             ->select(
                 'orders.ten_nguoi_nhan',

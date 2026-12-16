@@ -119,6 +119,7 @@ class AiController extends Controller
         ]);
 
         $byId = Products::with('reviews')
+            ->withSum('orderItems as sold_quantity', 'quantity')
             ->whereIn('id', $validated['product_ids'])
             ->get()
             ->keyBy('id');
@@ -132,6 +133,15 @@ class AiController extends Controller
             return response()->json([
                 'status' => false,
                 'message' => 'Cần chọn ít nhất 2 sản phẩm hợp lệ để so sánh.',
+            ], 422);
+        }
+
+        // Chỉ so sánh sản phẩm cùng loại (không so điện thoại với tai nghe, laptop...)
+        $nhom = $products->map(fn (Products $p) => Products::nhomSoSanh($p->title))->unique();
+        if ($nhom->count() > 1 || $nhom->first() === null) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Chỉ so sánh được các sản phẩm cùng loại (ví dụ: điện thoại với điện thoại).',
             ], 422);
         }
 
@@ -267,6 +277,7 @@ class AiController extends Controller
     private function catalog(): Collection
     {
         return Products::with('reviews')
+            ->withSum('orderItems as sold_quantity', 'quantity')
             ->where('status', 'active')
             ->where('quantity', '>', 0)
             ->get();
@@ -288,7 +299,7 @@ class AiController extends Controller
             'status' => $product->status,
             'avgRating' => $this->rating($product),
             'reviewCount' => $product->relationLoaded('reviews') ? $product->reviews->count() : 0,
-            'sold_quantity' => 0,
+            'sold_quantity' => (int) ($product->sold_quantity ?? 0),
         ];
     }
 

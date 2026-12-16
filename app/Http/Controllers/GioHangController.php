@@ -21,30 +21,48 @@ class GioHangController extends Controller
             $user = Auth::guard('sanctum')->user();
             if (!$user) return response()->json(['status' => false, 'message' => 'Bạn cần đăng nhập'], 401);
 
+            $request->validate([
+                'product_id' => 'required|integer',
+                'quantity'   => 'nullable|integer|min:1',
+            ]);
+            $soLuongThem = (int) ($request->quantity ?? 1);
+
             $product = Products::find($request->product_id);
             if (!$product) return response()->json(['status' => false, 'message' => 'Sản phẩm không tồn tại'], 404);
+            if ($product->status === 'inactive') {
+                return response()->json(['status' => false, 'message' => 'Sản phẩm đã ngừng bán'], 422);
+            }
 
             $cartItem = GioHang::where('user_id', $user->id)
                 ->where('product_id', $product->id)
                 ->first();
 
+            $tongSauKhiThem = (int) ($cartItem->quantity ?? 0) + $soLuongThem;
+            if ($tongSauKhiThem > (int) $product->quantity) {
+                return response()->json([
+                    'status'  => false,
+                    'message' => 'Sản phẩm "' . $product->title . '" chỉ còn ' . (int) $product->quantity . ' chiếc.',
+                ], 422);
+            }
+
             if ($cartItem) {
-                $cartItem->quantity += $request->quantity ?? 1;
+                $cartItem->quantity = $tongSauKhiThem;
                 $cartItem->save();
             } else {
                 $cartItem = GioHang::create([
                     'user_id' => $user->id,
                     'product_id' => $product->id,
-                    'hinh_anh' => $product->images,
-                    'quantity' => $request->quantity ?? 1,
+                    'quantity' => $soLuongThem,
                     'price' => $product->price ?? 0,
                 ]);
             }
 
             return response()->json(['status' => true, 'data' => $cartItem]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             \Log::error('Lỗi addToCart: ' . $e->getMessage());
-            return response()->json(['status' => false, 'message' => 'Có lỗi xảy ra', 'error' => $e->getMessage()], 500);
+            return response()->json(['status' => false, 'message' => 'Có lỗi xảy ra'], 500);
         }
     }
 
@@ -73,24 +91,6 @@ class GioHangController extends Controller
         if ($cartItem) $cartItem->delete();
 
         return response()->json(['status' => true]);
-    }
-
-    // Tạo mã đơn hàng tự động
-    private function generateOrderCode()
-    {
-        do {
-            $lastOrder = Orders::orderBy('id', 'desc')->first();
-            $nextNumber = 1;
-
-            if ($lastOrder && $lastOrder->ma_don_hang) {
-                $num = (int) preg_replace('/[^0-9]/', '', $lastOrder->ma_don_hang);
-                $nextNumber = $num + 1;
-            }
-
-            $ma_don_hang = 'DH' . str_pad($nextNumber, 3, '0', STR_PAD_LEFT);
-        } while (Orders::where('ma_don_hang', $ma_don_hang)->exists());
-
-        return $ma_don_hang;
     }
 
     // Checkout giỏ hàng
@@ -166,7 +166,7 @@ class GioHangController extends Controller
             $productImage = $product->images ?? 'default.jpg';
             $price        = (float) ($item->price ?? 0);
 
-            $ma_don_hang = $this->generateOrderCode();
+            $ma_don_hang = Orders::taoMaDonHang();
             if ($maGiaoDich === null) {
                 $maGiaoDich = $ma_don_hang;
             }
@@ -256,9 +256,22 @@ class GioHangController extends Controller
         $user = Auth::guard('sanctum')->user();
         $cartItem = GioHang::where('user_id', $user->id)->where('id', $id)->first();
         if (!$cartItem) return response()->json(['status' => false, 'message' => 'Không tìm thấy sản phẩm'], 404);
+        $request->validate([
+            'quantity' => 'required|integer|min:1',
+        ]);
+
         $product = $cartItem->product;
-        $buyQty = min($request->quantity, $product->quantity);
-        $cartItem->quantity = $request->quantity;
+        if (!$product) {
+            return response()->json(['status' => false, 'message' => 'Sản phẩm không còn tồn tại, vui lòng xoá khỏi giỏ hàng'], 422);
+        }
+        if ((int) $request->quantity > (int) $product->quantity) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'Sản phẩm "' . $product->title . '" chỉ còn ' . (int) $product->quantity . ' chiếc.',
+            ], 422);
+        }
+
+        $cartItem->quantity = (int) $request->quantity;
         $cartItem->save();
 
         return response()->json(['status' => true, 'data' => $cartItem]);
