@@ -21,6 +21,7 @@ class DatabaseSeeder extends Seeder
             CustomerSeeder::class,
             OrdersSeeder::class,
             OrderItemSeeder::class,
+            DonHangMauSeeder::class,
             ReviewSeeder::class,
             DuLieuChatSeeder::class,
         ]);
